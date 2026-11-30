@@ -40,6 +40,10 @@ namespace CoopGame.Network
         [Tooltip("One of two carriers lets go: the crate tips down on that side and hits the ground.")]
         [Min(0)] public int HardSuddenDropDamage = 10;
 
+        [Header("Solo carry is heavy (all difficulties)")]
+        [Tooltip("The level crate carried by ONE player behaves like the heavy iron crate: no weightless support, the far end drops to the ground and drags, the carrier's feet slip and they walk slower. Two carriers lift it normally. Off = one player can carry it as before.")]
+        public bool SoloCarryHeavy = true;
+
         private static MischiefSettings _current;
 
         /// <summary>The settings asset (Resources/MischiefSettings), or the defaults when there is none.</summary>

@@ -237,9 +237,51 @@ namespace CoopGame.Player
             float pitch = _camera != null ? _camera.Pitch : 0f;
             float yaw = _camera != null ? _camera.Yaw : transform.eulerAngles.y;
             Vector3 dir = Quaternion.Euler(Mathf.Clamp(pitch - 20f, -60f, 30f), yaw, 0f) * Vector3.forward;
-            float speed = Mathf.Lerp(_throwMinSpeed, _throwMaxSpeed, charge) * Card(CoopGame.Network.CardEffect.LongThrow);
+            float speed = Mathf.Lerp(_throwMinSpeed, _throwMaxSpeed, charge) * Card(CoopGame.Network.CardEffect.LongThrow) * ThrowWeightScale();
             return dir * speed + Flat(_bodies[Hips].linearVelocity) * .5f;
         }
+
+        /// <summary>
+        /// Heavier crates fly lower and shorter (George 2026-11-30): full speed up to <see cref="_throwFullSpeedMass"/>,
+        /// easing down to <see cref="_throwHeavySpeedScale"/> at three times that mass. A two-carrier (heavy) crate gets
+        /// at most the heavy scale. The preview flies the same scaled speed, so the arc shows the shorter throw.
+        /// </summary>
+        private float ThrowWeightScale()
+        {
+            if (_carry == null) return 1f;
+            float mass = _carry.TotalMass;
+            float t = Mathf.InverseLerp(_throwFullSpeedMass, _throwFullSpeedMass * 3f, mass);
+            float scale = Mathf.Lerp(1f, _throwHeavySpeedScale, t);
+            // The heavy iron crate (not just "solo carry is heavy", which marks every level crate two-carrier).
+            bool heavyKind = _carry.TryGetComponent(out CoopGame.Network.CargoDifficulty difficulty)
+                ? difficulty.IsHeavyKind
+                : _carry.RequiresTwoCarriers;
+            if (heavyKind) scale = Mathf.Min(scale, _throwHeavySpeedScale);
+            return scale;
+        }
+
+        /// <summary>
+        /// A strong throw aimed high may be caught by the wind (George 2026-11-30: "high throws can blow the crate
+        /// away"): a random drift sideways and along the throw, growing with charge squared and with how steeply it is
+        /// thrown up. Applied to the real throw only; the preview still shows the intended arc.
+        /// </summary>
+        private Vector3 ThrowDrift(Vector3 velocity, float charge)
+        {
+            LastThrowDrift = Vector3.zero;
+            float speed = velocity.magnitude;
+            if (speed < .01f || _throwDriftMax <= 0f) return velocity;
+            float up = Mathf.Clamp01(velocity.y / speed / .7f); // 0 flat .. 1 at ~45 deg up and steeper
+            float amount = _throwDriftMax * charge * charge * Mathf.Lerp(.25f, 1f, up);
+            if (amount < .005f) return velocity;
+            Vector3 flat = Flat(velocity).sqrMagnitude > 1e-4f ? Flat(velocity).normalized : transform.forward;
+            Vector3 side = Vector3.Cross(Vector3.up, flat);
+            Vector3 drift = side * Random.Range(-1f, 1f) + flat * Random.Range(-.5f, 1f);
+            LastThrowDrift = drift * amount * speed;
+            return velocity + LastThrowDrift;
+        }
+
+        /// <summary>Drift added to the last throw (m/s), for tests.</summary>
+        public Vector3 LastThrowDrift { get; private set; }
 
         private void DrawThrowPreview(float charge)
         {

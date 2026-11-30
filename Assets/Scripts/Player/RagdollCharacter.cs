@@ -110,7 +110,15 @@ namespace CoopGame.Player
         [SerializeField] private float _throwMaxSpeed = 13.5f;
         [Tooltip("Seconds of holding Q to reach the full throw speed")]
         [SerializeField] private float _throwChargeTime = 1f;
-        [SerializeField] private float _throwStaminaCost = 8f;
+        [Tooltip("Stamina a throw costs, as a share of max stamina: x = quick tap, y = full charge (George 2026-11-30: 3-40%)")]
+        [SerializeField] private Vector2 _throwStaminaShare = new Vector2(.03f, .40f);
+        [Tooltip("A strong, high throw may be caught by the wind: the largest sideways/forward drift, as a share of the throw speed, at full charge thrown steeply upward")]
+        [SerializeField, Range(0f, .6f)] private float _throwDriftMax = .3f;
+        [Tooltip("Crate mass (kg, cargo + dev extra) up to which a throw keeps its full speed")]
+        [SerializeField] private float _throwFullSpeedMass = 10f;
+        [Tooltip("Throw speed multiplier for a very heavy crate (reached at 3x the full-speed mass); a heavy (two-carrier) crate also takes this at least")]
+        [SerializeField, Range(.2f, 1f)] private float _throwHeavySpeedScale = .6f;
+        private float _pendingThrowCost;
 
         [Header("Climb (Wallclimb)")]
         [Tooltip("How fast Wallclimb pulls the body toward its hang point (the old player used 6 m/s)")]
@@ -1778,8 +1786,11 @@ namespace CoopGame.Player
 
         private void RequestThrow(float charge)
         {
-            Vector3 velocity = ThrowVelocity(charge);
-            _throwCostPending = true; // stamina is paid when the server has really let go (OnCarryEnded)
+            Vector3 velocity = ThrowDrift(ThrowVelocity(charge), charge);
+            // 3% (tap) to 40% (full charge) of max stamina, paid when the server has really let go (OnCarryEnded).
+            float max = _stamina != null ? _stamina.MaxStamina : 100f;
+            _pendingThrowCost = Mathf.Lerp(_throwStaminaShare.x, _throwStaminaShare.y, charge) * max;
+            _throwCostPending = true;
             if (HasAuthority) ServerThrow(velocity);
             else ThrowCarryRpc(velocity);
         }
@@ -1840,7 +1851,7 @@ namespace CoopGame.Player
             }
             // Collisions come back once the body has stepped clear, so a set-down crate is not shoved.
             if (_carry != null) { _ignoredAfterCarry = _carry; _ignoredAfterCarrySince = Time.time; }
-            if (_carry != null && _throwCostPending && _stamina != null) _stamina.ConsumeStamina(_throwStaminaCost);
+            if (_carry != null && _throwCostPending && _stamina != null) _stamina.ConsumeStamina(_pendingThrowCost);
             _throwCostPending = false;
             SetCargoSnappy(_carry, false);
             _carry = null;

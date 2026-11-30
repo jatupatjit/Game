@@ -43,6 +43,13 @@ namespace CoopGame.Player
         private bool _visible, _landed, _markerOnly;
         private Vector3 _landPoint, _landNormal;
 
+        /// <summary>
+        /// The landing ring, light beam and distance / "จุดตก" label (George 2026-11-30: remove the landing point, keep
+        /// the curve). Off: only the path and its arrows show, and team-mates see no landing marker. The landing
+        /// point is still worked out (the path stops there).
+        /// </summary>
+        public static bool ShowLandingMark = false;
+
         public bool Visible => _visible;
         public bool Landed => _landed;
         public Vector3 LandingPoint => _landPoint;
@@ -121,6 +128,7 @@ namespace CoopGame.Player
         /// team-mates see while someone aims, and everyone sees while the thrown crate is in the air.</summary>
         public void ShowLandingOnly(Vector3 point)
         {
+            if (!ShowLandingMark) { Hide(); return; }
             ShowCargo();
             _markerOnly = true;
             _visible = true;
@@ -297,7 +305,7 @@ namespace CoopGame.Player
             }
 
             // Landing ring, flat on what it hits, gently pulsing, with a light beam and the distance above it.
-            if (_landed)
+            if (_landed && ShowLandingMark)
             {
                 float pulse = 1f + .1f * Mathf.Sin(Time.time * 6f);
                 var flat = Quaternion.FromToRotation(Vector3.up, _landNormal);
