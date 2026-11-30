@@ -40,9 +40,13 @@ namespace CoopGame.Network
         [Tooltip("One of two carriers lets go: the crate tips down on that side and hits the ground.")]
         [Min(0)] public int HardSuddenDropDamage = 10;
 
-        [Header("Solo carry is heavy (all difficulties)")]
-        [Tooltip("The level crate carried by ONE player behaves like the heavy iron crate: no weightless support, the far end drops to the ground and drags, the carrier's feet slip and they walk slower. Two carriers lift it normally. Off = one player can carry it as before.")]
-        public bool SoloCarryHeavy = true;
+        [Header("Heavy crate held alone falls (all difficulties)")]
+        [Tooltip("A HEAVY crate (needs two carriers, e.g. the iron crate, or at least Heavy Mass kg) held by ONE player slips out of their hands and falls after Heavy Solo Hold Seconds. Light crates carry alone as before. Two carriers lift a heavy crate normally.")]
+        public bool HeavySoloDrops = true;
+        [Tooltip("How long one player can hold a heavy crate before it slips and falls (long enough to throw it to a team-mate).")]
+        [Min(.2f)] public float HeavySoloHoldSeconds = 1.5f;
+        [Tooltip("A crate this heavy (kg, incl. dev extra mass) counts as heavy even if it is not marked two-carrier. 0 = only two-carrier crates.")]
+        [Min(0f)] public float HeavyMass = 20f;
 
         private static MischiefSettings _current;
 

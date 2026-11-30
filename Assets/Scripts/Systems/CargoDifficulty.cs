@@ -74,8 +74,8 @@ namespace CoopGame.Network
             FragileCargo.OnCargoRespawnedGlobal -= OnRespawned;
         }
 
-        /// <summary>The crate is really heavy: the heavy iron variant or a crate built as two-carrier (not just
-        /// "solo carry is heavy"). Throws of it fly lower.</summary>
+        /// <summary>The crate is really heavy: the heavy iron variant or a crate built as two-carrier. Throws of it fly
+        /// lower.</summary>
         public bool IsHeavyKind => _originalHeavy || _applied == 4;
 
         private static bool IsServer => NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening && NetworkManager.Singleton.IsServer;
@@ -173,10 +173,6 @@ namespace CoopGame.Network
             if (_cargo == null) return;
             int kind = GameRoom.CrateKind;
             if (kind != _applied) Apply(kind);
-            // Solo carry is heavy (George 2026-11-30): one player alone drags the crate like the heavy iron one.
-            // Kept up to date every step on every machine, so the setting can be flipped while playing.
-            bool heavy = _originalHeavy || _applied == 4 || MischiefSettings.Current.SoloCarryHeavy;
-            if (_cargo.RequiresTwoCarriers != heavy) _cargo.RequiresTwoCarriers = heavy;
             if (!IsServer || _cargo.IsSecured || _cargo.IsDestroyed) return;
             if (_blastPending)
             {

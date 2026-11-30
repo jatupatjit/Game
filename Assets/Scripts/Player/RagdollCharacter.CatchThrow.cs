@@ -252,7 +252,7 @@ namespace CoopGame.Player
             float mass = _carry.TotalMass;
             float t = Mathf.InverseLerp(_throwFullSpeedMass, _throwFullSpeedMass * 3f, mass);
             float scale = Mathf.Lerp(1f, _throwHeavySpeedScale, t);
-            // The heavy iron crate (not just "solo carry is heavy", which marks every level crate two-carrier).
+            // The heavy iron crate (or any crate built as two-carrier).
             bool heavyKind = _carry.TryGetComponent(out CoopGame.Network.CargoDifficulty difficulty)
                 ? difficulty.IsHeavyKind
                 : _carry.RequiresTwoCarriers;

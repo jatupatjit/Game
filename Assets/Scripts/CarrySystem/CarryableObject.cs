@@ -398,6 +398,7 @@ namespace CoopGame.CarrySystem
                 }
 
             if (supportingCarrierCount == 0) return;
+            if (TickHeavySoloSlip(supportingCarrierCount)) return;
 
             // Support weight at the centre of mass. Applying gravity compensation
             // at a side grip creates a pitching torque even when the crate is at
@@ -571,6 +572,43 @@ namespace CoopGame.CarrySystem
                 _rigidbody.AddTorque(-tiltAngularVelocity * (_steadyHandsExtraDamping * LastSteadyFraction), ForceMode.Acceleration);
 
             _rigidbody.linearVelocity = Vector3.ClampMagnitude(_rigidbody.linearVelocity, 12.0f);
+        }
+
+        private float _heavySoloHeld;
+
+        /// <summary>
+        /// Heavy for one pair of hands: marked two-carrier (iron crate, long crates) or at least
+        /// <see cref="CoopGame.Network.MischiefSettings.HeavyMass"/> kg (cargo + dev extra mass).
+        /// </summary>
+        public bool IsHeavyForSolo
+        {
+            get
+            {
+                float heavyMass = CoopGame.Network.MischiefSettings.Current.HeavyMass;
+                return _requiresTwoCarriers || (heavyMass > 0f && TotalMass >= heavyMass);
+            }
+        }
+
+        /// <summary>Seconds a lone carrier has held this heavy crate (server). For tests.</summary>
+        public float HeavySoloHeld => _heavySoloHeld;
+
+        /// <summary>
+        /// Server, every physics step while carried (George 2026-11-30: "heavy: held alone it falls; light: as now"):
+        /// a heavy crate held by ONE carrier slips out of their hands after
+        /// <see cref="CoopGame.Network.MischiefSettings.HeavySoloHoldSeconds"/> and falls (the usual landing damage
+        /// applies). Meanwhile it already sags and drags like before. Light crates and two carriers are unchanged.
+        /// </summary>
+        private bool TickHeavySoloSlip(int supportingCarrierCount)
+        {
+            var settings = CoopGame.Network.MischiefSettings.Current;
+            bool alone = settings.HeavySoloDrops && supportingCarrierCount == 1 && !IsSecured && IsHeavyForSolo;
+            if (!alone) { _heavySoloHeld = 0f; return false; }
+            _heavySoloHeld += Time.fixedDeltaTime;
+            if (_heavySoloHeld < settings.HeavySoloHoldSeconds) return false;
+            _heavySoloHeld = 0f;
+            DetachAllCarriers();
+            CoopGame.Network.GameRoom.ServerFeed("ลังหนักเกินไป ถือคนเดียวไม่ไหว ต้องช่วยกัน 2 คน!", new Color(1f, .7f, .25f));
+            return true;
         }
 
         // Arms hold a load firmly up/down (a hop must not bounce it) but give horizontally.
