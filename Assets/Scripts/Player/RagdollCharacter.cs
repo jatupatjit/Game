@@ -2020,7 +2020,9 @@ namespace CoopGame.Player
             if (axisB.sqrMagnitude < .5f) axisB = Vector3.forward;
             float dotA = Vector3.Dot(axisA, toPlayer), dotB = Vector3.Dot(axisB, toPlayer);
             Vector3 approach = Mathf.Abs(dotA) >= Mathf.Abs(dotB) ? axisA * Mathf.Sign(dotA) : axisB * Mathf.Sign(dotB);
-            if (cargo.TryGetComponent(out CarryGripEnds _))
+            bool longCargo = cargo.TryGetComponent(out CarryGripEnds _);
+            if (!longCargo && cargo.CurrentCarrierCount > 0) approach = FreeFace(cargo, center, axisA, axisB, toPlayer, approach);
+            if (longCargo)
             {
                 // Long cargo: always grip an end (front/back); take the free one when the other carrier holds this end.
                 float endSign = dotB >= 0f ? 1f : -1f;
@@ -2057,10 +2059,40 @@ namespace CoopGame.Player
         {
             foreach (var other in FindObjectsByType<RagdollCharacter>(FindObjectsInactive.Exclude))
             {
-                if (other == this || other._bodies[Hips] == null || other.CarriedCargo != cargo) continue;
-                if (Vector3.Dot(Flat(other._bodies[Hips].position - center), endDirection) > 0f) return true;
+                if (other == this || (other._serverCarry != cargo && other.CarriedCargo != cargo)) continue;
+                // On the server a remote player's ragdoll bodies are not simulated (null): use the synced bones then.
+                Transform hips = other._bodies[Hips] != null ? other._bodies[Hips].transform
+                    : (other._bones != null && other._bones.Length > Hips ? other._bones[Hips] : null);
+                if (hips == null) continue;
+                if (Vector3.Dot(Flat(hips.position - center), endDirection) > 0f) return true;
             }
             return false;
+        }
+
+        /// <summary>
+        /// Group catch / joining a carry (George 2026-11-30): two players on the same side of a crate both chose the
+        /// face in front of them and their hands overlapped on it. The face nearest this player that no other carrier
+        /// holds (server: from the carriers' contact points) is taken instead; all four taken = keep the nearest.
+        /// </summary>
+        private Vector3 FreeFace(CarryableObject cargo, Vector3 center, Vector3 axisA, Vector3 axisB, Vector3 toPlayer, Vector3 nearest)
+        {
+            var faces = new List<Vector3> { axisA, -axisA, axisB, -axisB };
+            faces.Sort((a, b) => Vector3.Dot(b, toPlayer).CompareTo(Vector3.Dot(a, toPlayer)));
+            var taken = new List<Vector3>();
+            foreach (var other in FindObjectsByType<RagdollCharacter>(FindObjectsInactive.Exclude))
+            {
+                if (other == this || !cargo.GetCarrierContactPoints(other.CarrierId, out Vector3 l, out Vector3 r)) continue;
+                Vector3 held = Flat((l + r) * .5f - center);
+                if (held.sqrMagnitude > 1e-4f) taken.Add(held.normalized);
+            }
+            if (taken.Count == 0) return nearest;
+            foreach (var face in faces)
+            {
+                bool used = false;
+                foreach (var t in taken) if (Vector3.Dot(t, face) > .7f) { used = true; break; }
+                if (!used) return face;
+            }
+            return nearest;
         }
 
         private static Vector3 ClosestOn(Collider[] colliders, Vector3 point)
