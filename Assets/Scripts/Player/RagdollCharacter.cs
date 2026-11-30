@@ -2094,6 +2094,41 @@ namespace CoopGame.Player
             if (ok && IsSpawned) _carriedCargo.Value = cargo.NetworkObject;
             if (IsLocal) OnCarryStarted(cargo, localL, localR, ok, ok && caught);
             else CarryStartedRpc(cargo != null ? cargo.NetworkObject : default(NetworkObjectReference), localL, localR, ok, ok && caught);
+            if (ok && caught && !_joiningCatch) ServerGroupCatch(cargo);
+        }
+
+        private bool _joiningCatch;
+        /// <summary>How many extra catchers joined the last group catch this player started (server). For tests.</summary>
+        public int LastGroupCatchJoined { get; private set; }
+
+        /// <summary>
+        /// Server: catching together (George 2026-11-30: "catch the crate with several players holding F"). The moment
+        /// one player catches a thrown crate, every other player who is holding F (catch ready) and has it within
+        /// their catch reach takes it too, each on their own side, so a crate thrown to a waiting team is caught by
+        /// all of them at once (a heavy crate then does not slip out of a lone catcher's hands). The thrower's own
+        /// throw is excluded for a moment, as for a normal catch.
+        /// </summary>
+        private void ServerGroupCatch(CarryableObject cargo)
+        {
+            LastGroupCatchJoined = 0;
+            if (!IsServer || cargo == null) return;
+            foreach (var other in FindObjectsByType<RagdollCharacter>(FindObjectsInactive.Exclude))
+            {
+                if (other == this || !other.IsSpawned || other._serverCarry != null || other.IsKnockedDown) continue;
+                if (!other.CatchReady || !cargo.CanBeCarried) continue;
+                if (other._serverLastThrown == cargo && Time.time - other._serverLastThrownAt < OwnThrowCatchDelay) continue;
+                if (!other.EnsureBones() || other._bones[Hips] == null) continue;
+                Vector3 chest = other._bones[Hips].position + Vector3.up * .3f;
+                float reach = other._catchRadius * 1.25f; // caught together: a little grace for the one a step further
+                bool near = false;
+                foreach (var c in cargo.GetComponentsInChildren<Collider>())
+                    if (!c.isTrigger && c.enabled && (c.ClosestPoint(chest) - chest).sqrMagnitude <= reach * reach) { near = true; break; }
+                if (!near || !other.ComputeGrip(cargo, out Vector3 left, out Vector3 right)) continue;
+                other._joiningCatch = true;
+                try { other.ServerStartCarry(cargo, cargo.transform.InverseTransformPoint(left), cargo.transform.InverseTransformPoint(right)); }
+                finally { other._joiningCatch = false; }
+                if (other._serverCarry == cargo) LastGroupCatchJoined++;
+            }
         }
 
         /// <summary>
