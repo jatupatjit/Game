@@ -2229,13 +2229,28 @@ namespace CoopGame.Player
             Vector3 heading = Flat(cargo.transform.forward);
             if (heading.sqrMagnitude < .01f) heading = Flat(cargo.transform.up); // lying on its front or back
             Quaternion upright = heading.sqrMagnitude > .01f ? Quaternion.LookRotation(heading.normalized) : Quaternion.identity;
+            // George 2026-12-12 "ลังพลิก กดยกแล้ววาปเข้ามา": a crate lifted off the ground is no longer flipped upright
+            // at once. The grip is worked out on the upright pose (stood up for this one check, then put back) and the
+            // hold pose turns the crate level while it lifts (CarryableObject.HoldTiltMaxSpeed). A catch and a heavy
+            // crate (dragged solo, no hold pose) still stand up at once.
+            bool gradual = !cargo.InFlight && !cargo.RequiresTwoCarriers;
+            Quaternion original = body.rotation;
             body.rotation = upright;
             cargo.transform.rotation = upright;
             body.angularVelocity = Vector3.zero;
             Physics.SyncTransforms();
-            if (!ComputeGrip(cargo, out Vector3 left, out Vector3 right)) return;
-            localL = cargo.transform.InverseTransformPoint(left);
-            localR = cargo.transform.InverseTransformPoint(right);
+            bool gripped = ComputeGrip(cargo, out Vector3 left, out Vector3 right);
+            if (gripped)
+            {
+                localL = cargo.transform.InverseTransformPoint(left);
+                localR = cargo.transform.InverseTransformPoint(right);
+            }
+            if (gradual)
+            {
+                body.rotation = original;
+                cargo.transform.rotation = original;
+                Physics.SyncTransforms();
+            }
         }
 
         private void ServerCarryInput(Vector3 direction, Vector3 heading, float height, Vector3 position, Vector3 velocity)

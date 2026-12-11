@@ -37,6 +37,8 @@ namespace CoopGame.CarrySystem
         private const float LiftUpSpeed = 1.4f, HeavyLiftUpSpeed = .8f;
         private const float HoldMaxSpeed = 12f;
         private const float HoldMaxAngularSpeed = 10f;
+        // Turning a tipped crate level after a grab: at most ~170 deg/s while it is tilted more than a few degrees.
+        private const float HoldTiltMaxSpeed = 3f, HoldTiltGentleAbove = 8f;
 
         // Caught out of the air: for a short moment the crate is pulled firmly into the hold pose (no ease-in), so it
         // locks into the catcher's hands instead of drifting down to the ground first.
@@ -116,7 +118,7 @@ namespace CoopGame.CarrySystem
                 a += w.x * g.x + w.z * g.z;
                 b += w.x * g.z - w.z * g.x;
             }
-            float currentYaw = _rigidbody.rotation.eulerAngles.y;
+            float currentYaw = UprightYaw(_rigidbody.rotation);
             float yaw = a * a + b * b > 1e-6f ? Mathf.Atan2(b, a) * Mathf.Rad2Deg : currentYaw;
             Quaternion targetRotation = Quaternion.Euler(0f, yaw, 0f);
 
@@ -180,7 +182,21 @@ namespace CoopGame.CarrySystem
             if (angle > 180f) angle -= 360f;
             Vector3 angular = float.IsFinite(axis.x) && Mathf.Abs(angle) > .01f
                 ? axis * (angle * Mathf.Deg2Rad * HoldTurnGain * settle / dt) : Vector3.zero;
-            _rigidbody.angularVelocity = Vector3.ClampMagnitude(angular, HoldMaxAngularSpeed);
+            // A crate lifted while lying on its side is turned level as it rises, not flipped into the hands.
+            float maxAngular = HoldMaxAngularSpeed;
+            if (!snapping && Vector3.Angle(_rigidbody.rotation * Vector3.up, Vector3.up) > HoldTiltGentleAbove)
+                maxAngular = HoldTiltMaxSpeed;
+            _rigidbody.angularVelocity = Vector3.ClampMagnitude(angular, maxAngular);
+        }
+
+        /// <summary>Heading of this rotation once stood upright (as RagdollCharacter.UprightTumblingCargo does it):
+        /// Euler y is unreliable for a crate lying on its front or back.</summary>
+        private static float UprightYaw(Quaternion rotation)
+        {
+            Vector3 heading = rotation * Vector3.forward;
+            heading.y = 0f;
+            if (heading.sqrMagnitude < .01f) { heading = rotation * Vector3.up; heading.y = 0f; }
+            return heading.sqrMagnitude < 1e-6f ? rotation.eulerAngles.y : Mathf.Atan2(heading.x, heading.z) * Mathf.Rad2Deg;
         }
 
         /// <summary>Where a carrier facing <paramref name="heading"/> stands so their grip middle is at

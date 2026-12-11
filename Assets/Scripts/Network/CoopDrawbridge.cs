@@ -146,7 +146,7 @@ namespace CoopGame.Network
             if (p >= 1f)
             {
                 bits |= 0x80;
-                GameRoom.ServerFeed("สะพานชักลงแล้ว! ข้ามไปได้เลย", new Color(.55f, .85f, 1f));
+                GameRoom.ServerFeed("สะพานลงแล้ว ข้ามได้!", new Color(.55f, .85f, 1f));
             }
             if (!Mathf.Approximately(_progress.Value, p)) _progress.Value = p;
             if (_turning.Value != bits) _turning.Value = bits;
