@@ -228,6 +228,31 @@ public class Wallclimb : NetworkBehaviour
     public Vector3 LeftGripNormal => _leftGripNormal;
     public Vector3 RightGripNormal => _rightGripNormal;
 
+    private bool HandHolds(bool left, Transform root)
+    {
+        Collider c = left ? _leftGripCollider : _rightGripCollider;
+        bool gripping = left ? _leftHandGripping : _rightHandGripping;
+        return gripping && c != null && c.transform.IsChildOf(root);
+    }
+
+    /// <summary>Owner: a hand holds a collider under <paramref name="root"/> (e.g. a crumbling rock).</summary>
+    public bool IsGripping(Transform root) => IsOwner && root != null && (HandHolds(true, root) || HandHolds(false, root));
+
+    /// <summary>
+    /// Owner: what the hands hold under <paramref name="root"/> broke away. Those hands let go and need a fresh
+    /// press before they grab again, so the player drops instead of instantly re-gripping the wall behind.
+    /// </summary>
+    public void LoseGripOn(Transform root)
+    {
+        if (!IsOwner || root == null) return;
+        bool left = HandHolds(true, root), right = HandHolds(false, root);
+        if (!left && !right) return;
+        if (left) { _leftHandGripping = false; _leftRequireFreshPress = true; _leftHandCooldown = _handReleaseCooldown; }
+        if (right) { _rightHandGripping = false; _rightRequireFreshPress = true; _rightHandCooldown = _handReleaseCooldown; }
+        if (!_leftHandGripping && !_rightHandGripping && !_isPullingUp) ReleaseAllGrips();
+        else SyncNetworkState();
+    }
+
     /// <summary>Full-physics player: climb with its real shoulder height and arm length, and pull more slowly.</summary>
     public void ConfigureBody(float shoulderHeight, float armLength, float maxPullSpeed, float rootAboveFeet,
         float reachScale = 1f, float sideReachScale = 1f, float downReachScale = 1f,

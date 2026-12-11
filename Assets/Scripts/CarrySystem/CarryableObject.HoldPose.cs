@@ -29,7 +29,12 @@ namespace CoopGame.CarrySystem
         private const float HoldGroundGain = .12f;
         // Softer than the height hold: the crate eases round a turn instead of snapping to the carriers' heading.
         private const float HoldTurnGain = .15f;
-        private const float HoldSettleSeconds = .35f;
+        // George 2026-12-11 "ยกไวมาก": the grab eases in over a longer time and, for the first LiftInSeconds, the crate
+        // rises no faster than LiftUpSpeed (slower the heavier it is), so it is hauled up to the chest instead of
+        // jumping into the hands. A catch still snaps (CatchSnapSeconds).
+        private const float HoldSettleSeconds = .7f;
+        private const float LiftInSeconds = 1.2f;
+        private const float LiftUpSpeed = 1.4f, HeavyLiftUpSpeed = .8f;
         private const float HoldMaxSpeed = 12f;
         private const float HoldMaxAngularSpeed = 10f;
 
@@ -150,6 +155,15 @@ namespace CoopGame.CarrySystem
                 correction += side * (Vector3.Dot(error, side) * (HoldTrackGain - HoldGroundGain));
             }
             Vector3 velocity = intent * settle + correction * (settle / dt);
+            if (!snapping && Time.fixedTime - earliestAttach < LiftInSeconds && velocity.y > 0f)
+            {
+                float heavyMass = CoopGame.Network.MischiefSettings.Current.HeavyMass;
+                float heaviness = heavyMass > 0f ? Mathf.Clamp01(TotalMass / heavyMass) : 0f;
+                if (_requiresTwoCarriers) heaviness = 1f;
+                // A second pair of hands lifts a heavy crate as fast as a light one.
+                float upSpeed = Mathf.Lerp(LiftUpSpeed, HeavyLiftUpSpeed, heaviness / count);
+                velocity.y = Mathf.Min(velocity.y, upSpeed);
+            }
 
             _rigidbody.useGravity = false;
             _rigidbody.constraints = RigidbodyConstraints.None;
