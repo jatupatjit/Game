@@ -195,7 +195,12 @@ namespace CoopGame.CarrySystem
         {
             Vector3 heading = rotation * Vector3.forward;
             heading.y = 0f;
-            if (heading.sqrMagnitude < .01f) { heading = rotation * Vector3.up; heading.y = 0f; }
+            if (heading.sqrMagnitude < .01f)
+            {
+                // Front up turns the other way from front down (the shortest way upright).
+                heading = rotation * Vector3.up * ((rotation * Vector3.forward).y > 0f ? -1f : 1f);
+                heading.y = 0f;
+            }
             return heading.sqrMagnitude < 1e-6f ? rotation.eulerAngles.y : Mathf.Atan2(heading.x, heading.z) * Mathf.Rad2Deg;
         }
 

@@ -168,7 +168,7 @@ namespace CoopGame.Network
             int count = 0;
             for (int i = 0; i < 7; i++) if ((turning & (1 << i)) != 0) count++;
             string key = GameSettings.KeyName(BindRole.Interact);
-            _label.text = (turning & 0x80) != 0 ? "สะพานลงแล้ว ข้ามไปได้เลย" :
+            _label.text = (turning & 0x80) != 0 ? "สะพานลงแล้ว ข้ามได้!" :
                 $"กด {key} ค้างที่ล้อหมุน 2 คนพร้อมกัน\nเพื่อลดสะพาน ({count}/2)  {Mathf.RoundToInt(progress * 100f)}%";
         }
 
