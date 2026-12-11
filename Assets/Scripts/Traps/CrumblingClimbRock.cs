@@ -199,6 +199,7 @@ namespace CoopGame.Traps
             if (broken)
             {
                 _brokenLocalAt = Time.time;
+                _reportedGrip = false; // the hand let go with the rock: no stray release report after it respawns
                 if (_localClimb != null) _localClimb.LoseGripOn(transform);
                 if (justBroke) SpawnPieces();
                 SetVisible(false);
