@@ -189,14 +189,18 @@ namespace CoopGame.Network
                 }
                 // Whoever picks a level starts it for everyone (no vote).
                 bool inSession = manager != null && manager.IsListening;
-                string label = !unlocked ? "ล็อก" : "ไปด่านนี้";
+                var portal = LobbyPortalGate.Active;
+                bool portalHere = portal != null && portal.OpenDestination == index;
+                string label = !unlocked ? "ล็อก" : portalHere ? "ประตูเปิดอยู่" : portal != null ? "เปิดประตู" : "ไปด่านนี้";
                 var go = UITheme.MakeButton(node.transform, "Go", label, unlocked && inSession ? UIButtonStyle.Pink : UIButtonStyle.White, new Vector2(220f, 72f), 26);
                 ((RectTransform)go.transform).anchoredPosition = new Vector2(0f, -95f);
                 go.interactable = unlocked && inSession;
                 int level = index;
                 go.onClick.AddListener(() => StartLevel(level));
             }
-            _footer.text = "ใครกดเลือกด่านก็เริ่มด่านนั้นให้ทุกคนเลย • ได้ดาวอย่างน้อย 1 ดวงเพื่อปลดล็อกด่านถัดไป • M ปิด";
+            _footer.text = LobbyPortalGate.Active != null
+                ? "เลือกด่านแล้วประตูมิติจะเปิด เดินเข้าประตูเพื่อเริ่มด่าน • ได้ดาวอย่างน้อย 1 ดวงเพื่อปลดล็อกด่านถัดไป • M ปิด"
+                : "ใครกดเลือกด่านก็เริ่มด่านนั้นให้ทุกคนเลย • ได้ดาวอย่างน้อย 1 ดวงเพื่อปลดล็อกด่านถัดไป • M ปิด";
             _shownDifficulty = -1;
             RefreshDifficulty();
         }
@@ -231,7 +235,10 @@ namespace CoopGame.Network
             if (local != null) { local.ChooseLevelRpc(buildIndex); SetOpen(false); }
         }
 
-        /// <summary>Server: <paramref name="byName"/> picked a level; start it for everyone and say so in the feed.</summary>
+        /// <summary>
+        /// Server: <paramref name="byName"/> picked a level. With a Lobby portal it only opens the portal to that level
+        /// (the team walks in to start it); without one it starts the level for everyone. Said in the feed either way.
+        /// </summary>
         public static void ServerStartLevel(int buildIndex, string byName)
         {
             var manager = NetworkManager.Singleton;
@@ -239,6 +246,17 @@ namespace CoopGame.Network
             if (SceneManager.GetActiveScene().name != Lobby) return;
             if (buildIndex < 0 || buildIndex >= SceneManager.sceneCountInBuildSettings) return;
             string name = System.IO.Path.GetFileNameWithoutExtension(SceneUtility.GetScenePathByBuildIndex(buildIndex));
+            var portal = LobbyPortalGate.Active;
+            if (portal != null && portal.IsSpawned)
+            {
+                if (portal.OpenDestination == buildIndex) return; // same pick again: nothing changes
+                if (portal.ServerOpenFor(buildIndex))
+                {
+                    var c = GameRoom.Current;
+                    GameRoom.ServerFeed($"{byName} เปิดประตูมิติไป: {DisplayName(name).Replace("\n", " ")} ({c.Name}) • เดินเข้าประตูเพื่อเริ่ม", c.Color);
+                }
+                return;
+            }
             if (manager.SceneManager.LoadScene(name, LoadSceneMode.Single) == SceneEventProgressStatus.Started)
             {
                 var d = GameRoom.Current;

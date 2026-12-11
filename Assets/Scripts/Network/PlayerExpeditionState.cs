@@ -24,6 +24,12 @@ namespace CoopGame.Network
         public readonly NetworkVariable<byte> RoomDifficulty = new(0);
         /// <summary>Saved player level (PlayerProgress), written by the owner; shown on the scoreboard.</summary>
         public readonly NetworkVariable<byte> PlayerLevel = new(1, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+        /// <summary>Saved skill levels (SkillCatalog, Lobby skill shop), written by the owner from its save so the host
+        /// can apply crate damage and throw limits. Packed 4 bits each: StaminaRegen | ImpactGuard &lt;&lt; 4 | LongThrow &lt;&lt; 8.</summary>
+        public readonly NetworkVariable<ushort> Skills = new(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+        /// <summary>Saved item box unlocks (ItemCatalog.Unlock* bits), written by the owner from its save so the host
+        /// can roll box items from this player's pool.</summary>
+        public readonly NetworkVariable<byte> BoxUnlocks = new(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
         /// <summary>The three card ids the server offered this player (CardCatalog packing). Only the owner (and the
         /// server) can read it; SelectCardRpc accepts nothing else.</summary>
         public readonly NetworkVariable<uint> Offer = new(0, NetworkVariableReadPermission.Owner, NetworkVariableWritePermission.Server);
@@ -101,6 +107,7 @@ namespace CoopGame.Network
         private CarryableObject CarriedCargo => _ragdoll != null && _ragdoll.FullRagdoll ? _ragdoll.CarriedCargo
             : _carry != null && _carry.IsCarrying ? _carry.CurrentCarryable : null;
         private bool _restoreStamina;
+        private float _noDrainSeconds;
         private float _nextRequestAt;
         private System.Random _drawRng;
         private uint _stageOffer;
@@ -130,10 +137,38 @@ namespace CoopGame.Network
             }
             return false;
         }
-        public static string ItemName(byte id) => id switch
+        public static string ItemName(byte id) => id == 0 ? "Empty" : ItemCatalog.Name(id);
+
+        /// <summary>This player's level of a skill, 0..SkillCatalog.MaxLevel (every machine; the host may know a
+        /// just-bought level before the owner's update arrives).</summary>
+        public int SkillLevel(SkillId skill)
         {
-            1 => "Stamina Elixir", 2 => "Cargo Padding", _ => "Empty"
-        };
+            int shift = (int)skill * 4;
+            int level = (Skills.Value >> shift) & 0xF;
+            if (_boughtSkill != null && (int)skill < _boughtSkill.Length) level = Mathf.Max(level, _boughtSkill[(int)skill]);
+            return Mathf.Clamp(level, 0, SkillCatalog.MaxLevel);
+        }
+
+        private int[] _boughtSkill;
+
+        private void PublishSkills()
+        {
+            int packed = 0;
+            for (int i = 0; i < SkillCatalog.Count; i++) packed |= SaveSystem.SkillLevel((SkillId)i) << (i * 4);
+            if (Skills.Value != packed) Skills.Value = (ushort)packed;
+            byte unlocks = (byte)(SaveSystem.Current.unlockedBoxItems & ((1 << ItemCatalog.UnlockCount) - 1));
+            if (BoxUnlocks.Value != unlocks) BoxUnlocks.Value = unlocks;
+        }
+
+        /// <summary>This player's item box unlock bits (every machine; the host may know a just-bought unlock first).</summary>
+        public int BoxUnlockMask => BoxUnlocks.Value | _boughtUnlocks;
+        public bool HasBoxUnlock(int bit) => ItemCatalog.HasUnlock(BoxUnlockMask, bit);
+        private int _boughtUnlocks;
+
+        /// <summary>กันลมกันลื่น: true while the item works on this machine's own player (owner-simulated push and grip).</summary>
+        public bool WindGuardActive => Time.time < _windGuardUntil;
+        public float WindGuardSecondsLeft => Mathf.Max(0f, _windGuardUntil - Time.time);
+        private float _windGuardUntil = -1f;
         public static int ItemPrice(byte id) => id == 1 ? 40 : id == 2 ? 60 : int.MaxValue;
         public byte GetSlot(int index) => index == 0 ? Slot1.Value : index == 1 ? Slot2.Value : Slot3.Value;
         private NetworkVariable<byte> Slot(int index) => index == 0 ? Slot1 : index == 1 ? Slot2 : Slot3;
@@ -150,6 +185,7 @@ namespace CoopGame.Network
             {
                 // Local save: the wallet lives on the host, so send the saved coins once; save every later change.
                 PlayerLevel.Value = (byte)PlayerProgress.Level;
+                PublishSkills();
                 RestoreCoinsRpc(SaveSystem.Current.coins);
                 Coins.OnValueChanged += OnCoinsChanged;
             }
@@ -234,6 +270,50 @@ namespace CoopGame.Network
         [Rpc(SendTo.Owner)]
         private void GearBoughtRpc(byte index) => GearShop.OnBought(index);
 
+        /// <summary>Owner to host: buy the next level of a skill (Lobby skill shop, SkillCatalog prices).</summary>
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        public void BuySkillRpc(byte skill)
+        {
+            if (skill >= SkillCatalog.Count || Time.unscaledTime < _nextRequestAt) return;
+            _nextRequestAt = Time.unscaledTime + .2f;
+            var id = (SkillId)skill;
+            int level = SkillLevel(id);
+            int price = SkillCatalog.PriceOfNext(id, level);
+            if (price < 0 || Coins.Value < price) return;
+            Coins.Value -= price;
+            _boughtSkill ??= new int[SkillCatalog.Count];
+            _boughtSkill[skill] = level + 1; // a fast second click pays for the level after, not the same one again
+            SkillBoughtRpc(skill, (byte)(level + 1));
+        }
+
+        [Rpc(SendTo.Owner)]
+        private void SkillBoughtRpc(byte skill, byte level)
+        {
+            var id = (SkillId)skill;
+            if (level > SaveSystem.SkillLevel(id)) SaveSystem.SetSkillLevel(id, level);
+            PublishSkills();
+        }
+
+        /// <summary>Owner to host: buy an item box unlock (Lobby shop, ItemCatalog.UnlockPrice).</summary>
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+        public void BuyBoxUnlockRpc(byte bit)
+        {
+            if (bit >= ItemCatalog.UnlockCount || Time.unscaledTime < _nextRequestAt || HasBoxUnlock(bit)) return;
+            _nextRequestAt = Time.unscaledTime + .2f;
+            int price = ItemCatalog.UnlockPrice(bit);
+            if (price < 0 || Coins.Value < price) return;
+            Coins.Value -= price;
+            _boughtUnlocks |= 1 << bit; // a fast second click cannot pay twice
+            BoxUnlockBoughtRpc(bit);
+        }
+
+        [Rpc(SendTo.Owner)]
+        private void BoxUnlockBoughtRpc(byte bit)
+        {
+            SaveSystem.MarkBoxUnlock(bit);
+            PublishSkills();
+        }
+
         public override void OnNetworkDespawn()
         {
             SceneManager.sceneLoaded -= OnSceneLoaded;
@@ -291,21 +371,25 @@ namespace CoopGame.Network
             Card.Value = id;
         }
 
+        /// <summary>The post-delivery item shop was removed (George, Skill &amp; Item spec): items now come from item
+        /// boxes in the level. Kept as a no-op so old callers (dev probe) still build.</summary>
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-        public void BuyItemRpc(byte id)
+        public void BuyItemRpc(byte id) { }
+
+        /// <summary>Host: puts an item in this player's first empty hotbar slot. False when all three are full.</summary>
+        public bool ServerGiveItem(byte id)
         {
-            if (!_rewarded || id < 1 || id > 2 || Time.unscaledTime < _nextRequestAt) return;
-            _nextRequestAt = Time.unscaledTime + .2f;
-            int price = ItemPrice(id);
-            if (Coins.Value < price) return;
+            if (!IsServer || id == 0) return false;
             for (int i = 0; i < 3; i++)
             {
                 if (GetSlot(i) != 0) continue;
-                Coins.Value -= price;
                 Slot(i).Value = id;
-                return;
+                return true;
             }
+            return false;
         }
+
+        public bool HasFreeSlot => Slot1.Value == 0 || Slot2.Value == 0 || Slot3.Value == 0;
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
         public void UseItemRpc(int index)
@@ -313,21 +397,86 @@ namespace CoopGame.Network
             if (index < 0 || index > 2 || Time.unscaledTime < _nextRequestAt || MissionFailUI.IsVisible) return;
             byte item = GetSlot(index);
             if (item == 0) return;
-            if (item == 2)
+            ItemDef def = ItemCatalog.Get(item);
+            switch (def.Effect)
             {
-                // Padding targets only the owner's currently carried cargo, checked by the host.
-                if (!(CarriedCargo is FragileCargo cargo) ||
-                    cargo.IsDestroyed || cargo.IsSecured || !cargo.HasCarrier(OwnerClientId) ||
-                    cargo.HasPadding || (cargo.transform.position - transform.position).sqrMagnitude > 16f) return;
-                cargo.AddPadding();
+                case ItemEffect.Padding:
+                    // Padding targets only the owner's currently carried cargo, checked by the host.
+                    if (!(CarriedCargo is FragileCargo padded) ||
+                        padded.IsDestroyed || padded.IsSecured || !padded.HasCarrier(OwnerClientId) ||
+                        padded.HasPadding || (padded.transform.position - transform.position).sqrMagnitude > 16f) { ItemRefusedRpc(3); return; }
+                    padded.AddPadding();
+                    break;
+                case ItemEffect.RestoreStamina:
+                    RestoreStaminaRpc(def.Magnitude);
+                    break;
+                case ItemEffect.SpringJump:
+                    if (_ragdoll == null || !_ragdoll.FullRagdoll) return;
+                    SpringJumpRpc(def.Magnitude);
+                    GameRoom.ServerFeed(LevelResults.NameOf(this) + " ใช้ " + def.Name, new Color(.6f, 1f, .7f));
+                    break;
+                case ItemEffect.PushBlast:
+                    // Knocks down every other player within the radius; a carrier drops the crate and its next hit
+                    // is blamed on the user. Kept when nobody is near.
+                    int pushed = _ragdoll != null ? _ragdoll.ServerPushBlast(def.Magnitude) : 0;
+                    if (pushed <= 0) { ItemRefusedRpc(4); return; }
+                    GameRoom.ServerEffect(GameRoom.EffectBlast, _ragdoll.HipsPosition);
+                    GameRoom.ServerFeed($"{LevelResults.NameOf(this)} ใช้ {def.Name} ล้ม {pushed} คน!", new Color(1f, .6f, .3f));
+                    break;
+                case ItemEffect.WindGuard:
+                    WindGuardRpc(def.Magnitude);
+                    GameRoom.ServerFeed(LevelResults.NameOf(this) + " ใช้ " + def.Name, new Color(.6f, .9f, 1f));
+                    break;
+                case ItemEffect.QuickRepair:
+                    // The crate this player holds, else the nearest crate within reach; not used up when none is near
+                    // or the crate is already full.
+                    FragileCargo target = ServerRepairTarget();
+                    if (target == null) { ItemRefusedRpc(1); return; }
+                    int healed = target.HealServer(Mathf.RoundToInt(def.Magnitude));
+                    if (healed <= 0) { ItemRefusedRpc(2); return; }
+                    GameRoom.ServerFeed($"{LevelResults.NameOf(this)} ซ่อมลัง +{healed} HP", new Color(.55f, 1f, .6f));
+                    GameRoom.ServerEffect(GameRoom.EffectRepair, target.transform.position);
+                    break;
+                default: return;
             }
-            else RestoreStaminaRpc();
             Slot(index).Value = 0;
             _nextRequestAt = Time.unscaledTime + .3f;
         }
 
+        private FragileCargo ServerRepairTarget()
+        {
+            if (CarriedCargo is FragileCargo held && !held.IsDestroyed && !held.IsSecured) return held;
+            FragileCargo best = null;
+            float bestSq = ItemCatalog.RepairReach * ItemCatalog.RepairReach;
+            foreach (var cargo in FindObjectsByType<FragileCargo>())
+            {
+                if (cargo == null || cargo.IsDestroyed || cargo.IsSecured) continue;
+                float sq = (cargo.transform.position - transform.position).sqrMagnitude;
+                if (sq > bestSq) continue;
+                bestSq = sq;
+                best = cargo;
+            }
+            return best;
+        }
+
         [Rpc(SendTo.Owner)]
-        private void RestoreStaminaRpc() => _restoreStamina = true;
+        private void RestoreStaminaRpc(float noDrainSeconds)
+        {
+            _restoreStamina = true;
+            _noDrainSeconds = Mathf.Clamp(noDrainSeconds, 0f, 10f);
+        }
+
+        [Rpc(SendTo.Owner)]
+        private void SpringJumpRpc(float multiplier) => _ragdoll?.ArmSpringJump(multiplier);
+
+        [Rpc(SendTo.Owner)]
+        private void WindGuardRpc(float seconds) => _windGuardUntil = Time.time + Mathf.Clamp(seconds, 0f, 30f);
+
+        /// <summary>Host to owner: the item was not used (1 no crate near, 2 crate full, 3 no crate held, 4 nobody
+        /// near); a short line in the feed.</summary>
+        [Rpc(SendTo.Owner)]
+        private void ItemRefusedRpc(byte why) =>
+            EventFeed.Post(why == 1 ? "ซ่อมลัง: ต้องถือลังหรือยืนใกล้ลัง" : why == 2 ? "ซ่อมลัง: ลังเต็มแล้ว" : why == 3 ? "โล่กันลังแตก: ต้องถือลังก่อน" : "ระเบิดผลัก: ไม่มีเพื่อนใกล้ๆ", new Color(1f, .8f, .5f));
 
         /// <summary>Owner to host: this player fell off the map or was knocked down (LevelResults).</summary>
         [Rpc(SendTo.Server)]
@@ -384,6 +533,8 @@ namespace CoopGame.Network
             {
                 _restoreStamina = false;
                 _stamina?.ResetStamina();
+                if (_stamina != null && _noDrainSeconds > 0f) _stamina.NoDrainUntil = Time.time + _noDrainSeconds;
+                _noDrainSeconds = 0f;
             }
             if (_stamina != null)
             {
@@ -393,7 +544,9 @@ namespace CoopGame.Network
                 // Worn gear (GearShop) adds small bonuses on top of the card.
                 GearShop.Bonuses(out float gearDrain, out float gearAction, out float gearRegen);
                 _stamina.CarryDrainMultiplier = drain * gearDrain;
-                _stamina.RestRegenMultiplier = CardMagnitude(CardEffect.QuickRecovery) * gearRegen;
+                // ฟื้นแรงไว skill on top of card and gear; all three together at most x2.2.
+                float skillRegen = SkillCatalog.RegenMultiplier(SkillLevel(SkillId.StaminaRegen));
+                _stamina.RestRegenMultiplier = Mathf.Min(SkillCatalog.RegenTotalCap, CardMagnitude(CardEffect.QuickRecovery) * gearRegen * skillRegen);
                 _stamina.ActionCostMultiplier = CardMagnitude(CardEffect.LightStep) * gearAction;
             }
         }

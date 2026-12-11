@@ -112,8 +112,10 @@ namespace CoopGame.Player
         [SerializeField] private float _throwChargeTime = 1f;
         [Tooltip("Stamina a throw costs, as a share of max stamina: x = quick tap, y = full charge (George 2026-11-30: 3-40%)")]
         [SerializeField] private Vector2 _throwStaminaShare = new Vector2(.03f, .40f);
-        [Tooltip("A strong, high throw may be caught by the wind: the largest sideways/forward drift, as a share of the throw speed, at full charge thrown steeply upward")]
+        [Tooltip("A throw aimed above the safe angle may be caught by the wind: the largest sideways/forward drift, as a share of the throw speed, at full charge thrown at the steepest angle")]
         [SerializeField, Range(0f, .6f)] private float _throwDriftMax = .3f;
+        [Tooltip("Throw angles (degrees up from flat): the lowest, the highest green (straight, no drift) angle, and the steepest (red, may drift) (George 2026-12-11: -10 / 35 / 60)")]
+        [SerializeField] private Vector3 _throwElevation = new Vector3(-10f, 35f, 60f);
         [Tooltip("Crate mass (kg, cargo + dev extra) up to which a throw keeps its full speed")]
         [SerializeField] private float _throwFullSpeedMass = 10f;
         [Tooltip("Throw speed multiplier for a very heavy crate (reached at 3x the full-speed mass); a heavy (two-carrier) crate also takes this at least")]
@@ -342,6 +344,11 @@ namespace CoopGame.Player
         private Vector3 _lastRootSet;
         private bool _hasRootSet, _jumpQueued, _wasGrounded = true;
         private int _airJumpsUsed;
+        /// <summary>สปริงกระโดด item: height multiplier for the next jump (0 = not armed).</summary>
+        private float _springJump;
+
+        /// <summary>Owner: the next jump goes this many times higher and farther (สปริงกระโดด item).</summary>
+        public void ArmSpringJump(float multiplier) => _springJump = Mathf.Clamp(multiplier, 1f, 3f);
         private float _appliedStrength = -1f;
         private int _limbLayer;
         private Vector3 _holdSpot;
@@ -534,7 +541,9 @@ namespace CoopGame.Player
             PublishThrowMark(); // last frame's aim/throw state, for team-mates' landing ring
             if (_carry != null)
             {
-                if (UpdateThrowAim(canAct)) { }
+                // Joined player who just threw: the host has not confirmed yet; no new aim or set-down meanwhile.
+                if (ThrowPendingClient) { }
+                else if (UpdateThrowAim(canAct)) { }
                 // F sets the crate down (the mouse buttons are for climbing only).
                 else if (_input.CarryPressed && canAct) RequestPlace();
                 if (_input.ScrollStep != 0)
@@ -601,7 +610,7 @@ namespace CoopGame.Player
             // sliding after it on their own).
             bool teamCarry = _carry != null && _carry.CurrentCarrierCount >= 2;
             if (teamCarry) desired = CarriedCargoVelocity();
-            if (_carry != null) desired = CarryStance(desired, moving, flatVel, out carryPush);
+            if (_carry != null && !ThrowPendingClient) desired = CarryStance(desired, moving, flatVel, out carryPush);
 
             // Ground: sphere cast from the hips; the limb layer is left out of the mask.
             IsGrounded = Physics.SphereCast(_bodies[Hips].position + Vector3.up * .1f, .18f, Vector3.down, out RaycastHit ground,
@@ -683,7 +692,9 @@ namespace CoopGame.Player
                 // Carrying, no input: brake firmly so the body stops where the key was let go instead of coasting.
                 if (carryHold && coasting) hold = -flatVel * CarryBrake;
                 Vector3 slip = HeavySoloSlip(moving, bodyFacing, ref gain, ref hold);
-                if (IsGrounded) gain *= CoopGame.Weather.WeatherState.Traction * _groundTraction; // rain event / slippery ground
+                // Rain event / slippery ground; the กันลมกันลื่น item keeps full grip while it lasts.
+                if (IsGrounded && !(_expedition != null && _expedition.WindGuardActive))
+                    gain *= CoopGame.Weather.WeatherState.Traction * _groundTraction;
                 accel += Vector3.ClampMagnitude((desired - flatVel) * 6f + hold, gain) + CarryLeash(facing) + carryPush + slip;
                 for (int i = 0; i < BoneCount; i++) _bodies[i].AddForce(accel, ForceMode.Acceleration);
                 KeepUpperBodyOutOfCargo();
@@ -724,10 +735,14 @@ namespace CoopGame.Player
             // HIGH JUMPER scales the jump height, so the take-off speed scales with its square root.
             float speed = _jumpSpeed * Mathf.Sqrt(Mathf.Max(.1f, Card(CoopGame.Network.CardEffect.HighJumper)));
             if (_carry != null) speed *= .7f;
+            // สปริงกระโดด: height scales with the take-off speed squared; the run-up speed carries it farther.
+            float spring = _springJump > 1f ? _springJump : 1f;
+            _springJump = 0f;
+            speed *= Mathf.Sqrt(spring);
             for (int i = 0; i < BoneCount; i++)
             {
                 Vector3 v = _bodies[i].linearVelocity;
-                _bodies[i].linearVelocity = new Vector3(v.x, Mathf.Max(v.y, 0f) + speed, v.z);
+                _bodies[i].linearVelocity = new Vector3(v.x * spring, Mathf.Max(v.y, 0f) + speed, v.z * spring);
             }
             _jumpPoseActive = true;
             _jumpPoseLeftGroundAt = Time.time;
@@ -1641,7 +1656,7 @@ namespace CoopGame.Player
         /// (flat), like a collision would, without moving the hips (so the carry leash and stance are unchanged).</summary>
         private void KeepUpperBodyOutOfCargo()
         {
-            if (_carry == null) return;
+            if (_carry == null || ThrowPendingClient) return;
             PushBoneOutOfCargo(Chest);
             PushBoneOutOfCargo(Head);
         }
@@ -1791,6 +1806,7 @@ namespace CoopGame.Player
             float max = _stamina != null ? _stamina.MaxStamina : 100f;
             _pendingThrowCost = Mathf.Lerp(_throwStaminaShare.x, _throwStaminaShare.y, charge) * max;
             _throwCostPending = true;
+            _throwRequestedAt = Time.time;
             if (HasAuthority) ServerThrow(velocity);
             else
             {
@@ -1802,7 +1818,11 @@ namespace CoopGame.Player
             }
         }
 
-        private float _throwHandsReleasedAt = -10f;
+        private float _throwHandsReleasedAt = -10f, _throwRequestedAt = -10f;
+
+        /// <summary>Joined player: hands already let go for a throw, waiting for the host's CarryEndedRpc. The crate is
+        /// still <see cref="_carry"/> for that round trip, but it must not pull the body along or take new input.</summary>
+        private bool ThrowPendingClient => _throwHandsReleasedAt >= 0f && _carryHand[0] == null;
 
         private void ReleaseCarryHands()
         {
@@ -1892,6 +1912,7 @@ namespace CoopGame.Player
             RestoreCargoCollisionWhenClear();
             if (_carry == null) return;
             RegripAfterRefusedThrow();
+            if (ThrowPendingClient) return;
             // The crate is held in front of the body (which turns at CarryTurnRate), walking input stays camera-relative.
             Vector3 heading = bodyFacing * Vector3.forward;
             Vector3 direction = Vector3.ClampMagnitude(facing * new Vector3(move.x, 0f, move.y), 1f);
@@ -1951,7 +1972,7 @@ namespace CoopGame.Player
         /// <summary>Pulls the body back toward the crate's grips when it gets ahead of (or away from) them.</summary>
         private Vector3 CarryLeash(Quaternion facing)
         {
-            if (_carry == null) return Vector3.zero;
+            if (_carry == null || ThrowPendingClient) return Vector3.zero;
             // Only the distance to the grips is kept. (Holding the grips in front of the camera dragged the body
             // sideways whenever the camera turned faster than the crate, so turning in place made it slide.)
             Vector3 toGrips = Flat(CarryGripMid() - _bodies[Hips].position);
@@ -2237,7 +2258,7 @@ namespace CoopGame.Player
             if (IsSpawned) CueRpc(CoopGame.Network.GameplayFeedback.Cue.Throw, _serverCarry.transform.position);
             _serverLastThrown = _serverCarry;
             _serverLastThrownAt = Time.time;
-            _serverCarry.ThrowObject(CarrierId, Vector3.ClampMagnitude(velocity, CarryableObject.BaseThrowLimit), Random.insideUnitSphere * 2f);
+            _serverCarry.ThrowObject(CarrierId, Vector3.ClampMagnitude(velocity, CarryableObject.ThrowLimitFor(_expedition)), Random.insideUnitSphere * 2f);
             ServerWatchCarry();
         }
 

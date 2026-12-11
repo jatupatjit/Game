@@ -288,7 +288,7 @@ namespace CoopGame.Network
             if (_mission.Phase.Value == 2)
             {
                 var result = _mission.Delivery.LastDeliveryResult;
-                detail = $"HP {result.RemainingHP} × {result.Multiplier} = {result.FinalScore} คะแนน   |   B เปิดร้านค้า";
+                detail = $"HP {result.RemainingHP} × {result.Multiplier} = {result.FinalScore} คะแนน   |   B ดูผลด่าน";
                 if (_mission.Portal != null)
                     detail += _mission.Portal.IsOpen ? "\nประตูด่านถัดไปเปิดแล้ว!" : "\nกำลังเตรียมประตู...";
             }
@@ -306,6 +306,12 @@ namespace CoopGame.Network
                         detail = "กด " + GameSettings.KeyName(BindRole.Interact) + " เปิดประตูให้เพื่อน\nเปิดแล้ว ลงไปช่วยขนลังได้เลย";
                         break;
                     }
+            // Item box in reach (no sign in the level: the prompt lives here) and the กันลมกันลื่น timer.
+            var box = ItemBox.LocalTarget;
+            if (box != null)
+                detail = _player.HasFreeSlot ? $"กด {GameSettings.KeyName(BindRole.Interact)} เปิดกล่องไอเทม" : "ช่องไอเทมเต็ม (กด 1-3 ใช้ก่อน)";
+            if (_player.WindGuardActive)
+                detail = (string.IsNullOrEmpty(detail) ? "" : detail + "\n") + $"กันลมกันลื่น เหลือ {Mathf.CeilToInt(_player.WindGuardSecondsLeft)} วิ";
             if (string.IsNullOrEmpty(detail) && _mission.Cargo != null && _mission.Cargo.SoloAssistActive && _mission.Phase.Value < 2)
                 detail = "เล่นคนเดียว: ลังเบาลง 50%";
             RefreshRunInfo(ref detail);
@@ -357,16 +363,13 @@ namespace CoopGame.Network
                 var result = _mission.Delivery.LastDeliveryResult;
                 _title.text = "ส่งลังสำเร็จ!";
                 _message.text = $"HP เหลือ {result.RemainingHP} × ตัวคูณ {result.Multiplier} = {result.FinalScore} คะแนน\nได้รับ {result.CoinsEarned} เหรียญต่อคน • ไอเทมติดไปด่านถัดไป";
-                _shopWallet.text = $"เงิน {_player.Coins.Value}   |   ช่องไอเทม 3 ช่อง   |   ซื้อได้ก่อนเข้าประตู";
-                bool full = _player.Slot1.Value != 0 && _player.Slot2.Value != 0 && _player.Slot3.Value != 0;
-                for (int i = 0; i < 2; i++) _buy[i].interactable = !full && _player.Coins.Value >= PlayerExpeditionState.ItemPrice((byte)(i + 1));
                 float seconds = _run != null && _run.IsSpawned && _run.ElapsedSeconds > 0f ? _run.ElapsedSeconds
                     : LevelResults.LevelSeconds() > 0f ? LevelResults.LevelSeconds() : -1f;
                 int maxHp = _mission.Cargo != null ? _mission.Cargo.MaxHP : 100;
                 _complete.SetResult(result.RemainingHP, maxHp, seconds, result.CoinsEarned, LevelResults.Stars(result.RemainingHP, maxHp));
                 RefreshResultRows();
-                // Items only matter when another level follows (they carry through the exit portal).
-                _complete.SetShop(_mission.Portal != null ? _player.Coins.Value : (int?)null, _buy[0].interactable, _buy[1].interactable);
+                // No shop after a delivery any more (items come from item boxes; skills from the Lobby shop).
+                _complete.SetShop(null, false, false);
             }
         }
 

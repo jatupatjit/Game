@@ -397,7 +397,7 @@ namespace CoopGame.CarrySystem
                         sharedIntent += carrier.InputDirection;
                 }
 
-            if (supportingCarrierCount == 0) return;
+            if (supportingCarrierCount == 0) { _heavySoloHeld = 0f; return; }
             if (TickHeavySoloSlip(supportingCarrierCount)) return;
 
             // Support weight at the centre of mass. Applying gravity compensation
@@ -1010,6 +1010,7 @@ namespace CoopGame.CarrySystem
                 SetCarrierCollisionIgnore(data.PlayerColliders, false);
                 if (data.PlayerTransform != null) LastDetachedCarrierPosition = data.PlayerTransform.position;
                 LastDetachedCarrierId = clientId;
+                LastDetachedTime = Time.time;
 
                 _occupiedSockets.Remove(data.SocketIndex);
                 _activeCarriers.Remove(clientId);
@@ -1053,21 +1054,37 @@ namespace CoopGame.CarrySystem
         protected Vector3 LastDetachedCarrierPosition { get; private set; }
         /// <summary>Client id of the carrier that last let go (server).</summary>
         protected ulong LastDetachedCarrierId { get; private set; }
+        /// <summary>Time.time when that carrier let go (server).</summary>
+        protected float LastDetachedTime { get; private set; } = -100f;
 
         /// <summary>
         /// Detaches the carrier and applies launch velocity and angular tumbling impulse.
         /// Server-authoritative physics execution.
         /// </summary>
         public const float BaseThrowLimit = 20f, LongThrowLimit = 25f;
+
+        /// <summary>Fastest launch this player may ask for: 20 m/s, raised by the LONG THROW card (to 25) or the
+        /// โยนไกล skill (x1.04 per level), never above 25 m/s.</summary>
+        public static float ThrowLimitFor(CoopGame.Network.PlayerExpeditionState state)
+        {
+            if (state == null) return BaseThrowLimit;
+            if (state.HasCard(CoopGame.Network.CardEffect.LongThrow)) return LongThrowLimit;
+            float skill = CoopGame.Network.SkillCatalog.ThrowSpeedMultiplier(state.SkillLevel(CoopGame.Network.SkillId.LongThrow));
+            return Mathf.Min(LongThrowLimit, BaseThrowLimit * skill);
+        }
+
         public virtual void ThrowObject(ulong clientId, Vector3 linearVelocity, Vector3 angularVelocity)
         {
             bool isNetworked = (NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening);
             if (isNetworked && !IsServer) return;
 
-            // 20 m/s as before; a LONG THROW holder may launch up to 25 m/s (the RPC clamps at 25 as well).
-            float limit = BaseThrowLimit;
-            if (_activeCarriers.TryGetValue(clientId, out CarrierInfo thrower) && thrower.State != null &&
-                thrower.State.HasCard(CoopGame.Network.CardEffect.LongThrow)) limit = LongThrowLimit;
+            // 20 m/s as before; LONG THROW or the โยนไกล skill raise it up to 25 m/s (ThrowLimitFor).
+            CoopGame.Network.PlayerExpeditionState state = null;
+            if (_activeCarriers.TryGetValue(clientId, out CarrierInfo thrower)) state = thrower.State;
+            if (state == null)
+                foreach (var player in CoopGame.Network.PlayerExpeditionState.Everyone)
+                    if (player != null && player.IsSpawned && player.OwnerClientId == clientId) { state = player; break; }
+            float limit = ThrowLimitFor(state);
             DetachCarrier(clientId);
             ClearSnapLock();
 

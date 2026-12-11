@@ -87,6 +87,36 @@ namespace CoopGame.Player
             else target.Knockdown(impulse);
         }
 
+        /// <summary>
+        /// Host (ระเบิดผลักเพื่อน item): knock down every other player within <paramref name="radius"/> m, pushed
+        /// away from this player. No damage to crates directly; a carrier lets go, and the crate's next hit is
+        /// blamed on this player. Returns how many players fell.
+        /// </summary>
+        public int ServerPushBlast(float radius)
+        {
+            Vector3 me = HipsPosition;
+            // Positions on the host lag a little behind the owners': a little slack like the shove.
+            float reach = radius + .5f;
+            int pushed = 0;
+            bool carrierHit = false;
+            foreach (var other in s_spawned)
+            {
+                if (other == null || other == this || !other.isActiveAndEnabled) continue;
+                Vector3 to = other.HipsPosition - me;
+                if (to.sqrMagnitude > reach * reach) continue;
+                Vector3 direction = Flat(to);
+                direction = direction.sqrMagnitude > 1e-4f ? direction.normalized : Flat(transform.forward).normalized;
+                Vector3 impulse = (direction + Vector3.up * .35f) * MischiefSettings.Current.ShoveImpulse;
+                if (other._serverCarry != null) carrierHit = true;
+                if (IsSpawned) other.ShovedRpc(impulse);
+                else other.Knockdown(impulse);
+                pushed++;
+            }
+            if (carrierHit) LevelResults.ServerBlameNext(3f, IsSpawned ? OwnerClientId : 0UL);
+            if (pushed > 0 && IsSpawned) CueRpc(GameplayFeedback.Cue.BodyThud, me);
+            return pushed;
+        }
+
         /// <summary>Owner of the shoved player: fall over (and let go of the crate).</summary>
         [Rpc(SendTo.Owner)]
         private void ShovedRpc(Vector3 impulse) => Knockdown(impulse);

@@ -101,6 +101,9 @@ namespace CoopGame.Player
         private float _desiredDistance;
         private float _currentDistance;
         private float _resolvedDistance; // _currentDistance after wall occlusion
+        private bool _hasResolvedDistance; // a wall can squeeze _resolvedDistance to 0, so 0 is not "unset"
+        [Tooltip("Throw aim: fastest the camera closes in once it has slid into a wall (m/s), so it glides instead of jumping.")]
+        [SerializeField] private float _blockedPullInSpeed = 24f;
         private float _lastThirdPersonDistance;
         private float _aimBlend; // 0 = normal view, 1 = full throw-aim view (eased)
         private float _aimProgress; // linear 0..1 behind _aimBlend
@@ -548,7 +551,7 @@ namespace CoopGame.Player
                 // does not snap when sliding past an edge.
                 // While the throw-aim view blends, the shoulder shift swings the camera line past
                 // walls; glide in quickly instead of jumping, as long as the camera is not inside one.
-                if (_resolvedDistance <= 0f) { _resolvedDistance = targetDistance; _pullInVel = 0f; }
+                if (!_hasResolvedDistance) { _resolvedDistance = targetDistance; _pullInVel = 0f; _hasResolvedDistance = true; }
                 else if (targetDistance < _resolvedDistance)
                 {
                     if (_aimBlend > 1e-3f)
@@ -557,8 +560,10 @@ namespace CoopGame.Player
                         // aiming always runs on the physics body), which moves the camera far less than a jump.
                         float glided = Mathf.SmoothDamp(_resolvedDistance, targetDistance, ref _pullInVel, .06f, Mathf.Infinity, Time.deltaTime);
                         // Never trail more than a body-width into the wall, or the push could pop through it.
-                        if (CameraSphereBlocked(pivotPosition + desiredCameraDirection * glided))
-                            glided = Mathf.Min(glided, targetDistance + _collisionRadius * 2f);
+                        // Closes the rest at a capped speed rather than in one frame (that cut was a 1.6 m jump).
+                        float trailLimit = targetDistance + _collisionRadius * 2f;
+                        if (glided > trailLimit && CameraSphereBlocked(pivotPosition + desiredCameraDirection * glided))
+                            glided = Mathf.Max(trailLimit, Mathf.Min(glided, _resolvedDistance - _blockedPullInSpeed * Time.deltaTime));
                         _resolvedDistance = glided;
                     }
                     else { _resolvedDistance = targetDistance; _pullInVel = 0f; }
@@ -571,7 +576,7 @@ namespace CoopGame.Player
                 if (physicsBody) finalPosition = PushOutOfWalls(finalPosition, _collisionRadius);
             }
 
-            if (inFirstPerson) _resolvedDistance = _currentDistance;
+            if (inFirstPerson) { _resolvedDistance = _currentDistance; _hasResolvedDistance = true; }
             BodyHidden = hideBody;
             UpdatePlayerBodyVisibility(hideBody);
             _playerCamera.transform.position = finalPosition;

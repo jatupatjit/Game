@@ -14,7 +14,7 @@ namespace CoopGame.Network
     public static class GameRoom
     {
         public const byte EffectBlast = 1, EffectCluck = 2, EffectBombWarn = 3, EffectTopple = 4, EffectRestack = 5,
-            EffectChickenEscape = 6, EffectChickenReset = 7;
+            EffectChickenEscape = 6, EffectChickenReset = 7, EffectRepair = 8, EffectItemBox = 9;
 
         public readonly struct DifficultyDef
         {
@@ -149,6 +149,13 @@ namespace CoopGame.Network
         public static void PlayEffect(byte kind, Vector3 at)
         {
             if (kind == EffectCluck) { GameplayFeedback.Play(GameplayFeedback.Cue.Click, at, .8f); return; }
+            if (kind == EffectRepair || kind == EffectItemBox)
+            {
+                // ซ่อมลังด่วน: green sparkles on the crate; item box: gold sparkles from the open lid.
+                GameplayFeedback.Burst(at, kind == EffectRepair ? new Color(.45f, 1f, .55f) : new Color(1f, .82f, .25f), 24, 2.2f, .16f);
+                GameplayFeedback.Play(kind == EffectRepair ? GameplayFeedback.Cue.Place : GameplayFeedback.Cue.Click, at, .9f);
+                return;
+            }
             if (kind == EffectBombWarn || kind == EffectTopple || kind == EffectRestack) { CargoDifficulty.PlayRoomEffect(kind, at); return; }
             if (kind == EffectChickenEscape || kind == EffectChickenReset) { CoopGame.CarrySystem.ChickenOnCrate.PlayRoomEffect(kind, at); return; }
             if (kind != EffectBlast) return;

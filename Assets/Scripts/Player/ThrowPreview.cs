@@ -9,9 +9,10 @@ namespace CoopGame.Player
     /// Aimed-throw preview for the local player (<see cref="RagdollCharacter"/>, hold Q while carrying): flies the
     /// crate's launch velocity through the same gravity and linear damping the physics step uses, from the crate's
     /// centre of mass, sweeping a sphere the size of the crate so the path stops where the crate would first touch
-    /// something. Draws the curve, arrows sliding along it, a ring where it lands (green on the ground, orange on a
-    /// wall), a light beam rising from it (tall enough to show above the thrower's head from the normal camera) and
-    /// the distance as text. While aiming, the carried crate is drawn as a faint ghost (<see cref="CargoGhostAlpha"/>)
+    /// something. Draws the curve and arrows sliding along it, green while the aim is at or below the safe angle (the
+    /// throw flies straight, brighter green with charge) and red above it (it may drift) (George 2026-12-11). A short
+    /// path (under <see cref="ShortPath"/> m, a low aim) gets smaller, closer arrows and a small dot at its end. The
+    /// optional landing mark (<see cref="ShowLandingMark"/>) adds a ring, a light beam and the distance. While aiming, the carried crate is drawn as a faint ghost (<see cref="CargoGhostAlpha"/>)
     /// so it does not hide the path. Only on the thrower's screen; nothing is sent over the network.
     /// </summary>
     // After PlayerCameraController (60): the arrows face the camera where it is this frame, not where it was.
@@ -27,7 +28,11 @@ namespace CoopGame.Player
         /// <summary>How much of the carried crate still shows while aiming (the crate fades more
         /// than the body, it sits in the middle of the screen).</summary>
         public const float CargoGhostAlpha = .2f;
-        private static readonly Color Weak = new Color(1f, 1f, 1f, .85f), Strong = new Color(1f, .75f, .2f, .95f);
+        // Path colours: green (straight) brightening with charge, red when aimed above the safe angle.
+        private static readonly Color SafeWeak = new Color32(0x7C, 0xFF, 0x8A, 0xF2), SafeStrong = new Color32(0x22, 0xE5, 0x5B, 0xF2);
+        private static readonly Color Risky = new Color32(0xFF, 0x3B, 0x30, 0xF2);
+        // A path shorter than this (m) shrinks its arrows towards the short size / spacing and shows the end dot.
+        private const float ShortPath = 4f, ShortArrowSize = .30f, ShortArrowSpacing = .65f, EndDotSize = .22f;
         private static readonly Color Ground = new Color(.35f, 1f, .45f, .9f), Wall = new Color(1f, .55f, .2f, .9f);
 
         private readonly Vector3[] _points = new Vector3[MaxSteps + 1];
@@ -36,7 +41,7 @@ namespace CoopGame.Player
         private LineRenderer _line;
         private Material _lineMaterial, _arrowMaterial, _ringMaterial, _beamMaterial, _ghostMaterial, _shadeMaterial;
         private MaterialPropertyBlock _block;
-        private Mesh _arrowMesh, _ringMesh, _beamMesh;
+        private Mesh _arrowMesh, _ringMesh, _beamMesh, _dotMesh;
         private Text _distanceText;
         private CarryableObject _ghostOf;
         private readonly List<(Renderer renderer, bool wasEnabled)> _hiddenCargo = new();
@@ -113,6 +118,7 @@ namespace CoopGame.Player
             _arrowMesh = BuildArrow();
             _ringMesh = BuildRing(RingRadius, RingRadius * .72f, 48);
             _beamMesh = BuildBeam();
+            _dotMesh = BuildDisc(24);
 
             // The crate ghost: the see-through highlight shader, normal depth test, brighter at the edges.
             var xray = Resources.Load<Material>("HighlightXRay");
@@ -192,7 +198,8 @@ namespace CoopGame.Player
         }
 
         /// <summary>Recomputes and shows the path of <paramref name="cargo"/> launched at <paramref name="velocity"/>.</summary>
-        public void Show(CarryableObject cargo, Vector3 velocity, float charge, int ignoreLayer)
+        /// <param name="risky">Aimed above the safe angle: the path shows red (the throw may drift).</param>
+        public void Show(CarryableObject cargo, Vector3 velocity, float charge, int ignoreLayer, bool risky = false)
         {
             if (cargo == null) { Hide(); return; }
             _markerOnly = false;
@@ -212,7 +219,7 @@ namespace CoopGame.Player
                 _simCargo = cargo; _simMask = mask; _simAt = Time.time; _simStart = start; _simVelocity = velocity;
             }
 
-            Color tint = Color.Lerp(Weak, Strong, charge);
+            Color tint = risky ? Risky : Color.Lerp(SafeWeak, SafeStrong, charge);
             _lineMaterial.SetColor("_Color", Color.white);
             _arrowMaterial.SetColor("_Color", tint);
             _ringMaterial.SetColor("_Color", _landNormal.y > .6f ? Ground : Wall);
@@ -321,12 +328,16 @@ namespace CoopGame.Player
             Vector3 eye = view != null ? view.transform.position : (_markerOnly ? _landPoint : _points[0]) + Vector3.up;
             int layer = gameObject.layer;
 
-            // Arrows sliding forward along the path (skip the first bit, it sits inside the crate).
+            // Arrows sliding forward along the path (skip the first bit, it sits inside the crate). A short path (low
+            // aim) eases to smaller, closer arrows, reaching the short size at half the short length.
             float total = _markerOnly ? 0f : _length[_count - 1];
-            float offset = Mathf.Repeat(Time.time * ArrowSpeed, ArrowSpacing);
+            float shortness = _markerOnly ? 0f : Mathf.InverseLerp(ShortPath, ShortPath * .5f, total);
+            float spacing = Mathf.Lerp(ArrowSpacing, ShortArrowSpacing, shortness);
+            float arrowSize = Mathf.Lerp(ArrowSize, ShortArrowSize, shortness);
+            float offset = Mathf.Repeat(Time.time * ArrowSpeed, spacing);
             int seg = 1;
             Color arrowTint = _arrowMaterial.GetColor("_Color");
-            for (float s = .6f + offset; s < total - .2f; s += ArrowSpacing)
+            for (float s = .6f + offset; s < total - .2f; s += spacing)
             {
                 while (seg < _count - 1 && _length[seg] < s) seg++;
                 float span = Mathf.Max(1e-4f, _length[seg] - _length[seg - 1]);
@@ -334,16 +345,29 @@ namespace CoopGame.Player
                 Vector3 tangent = (_points[seg] - _points[seg - 1]).normalized;
                 if (tangent.sqrMagnitude < .5f) continue;
                 Vector3 toEye = eye - at;
-                var rotation = Quaternion.LookRotation(tangent, Vector3.Cross(tangent, Vector3.Cross(toEye, tangent)));
+                Vector3 up = Vector3.Cross(tangent, Vector3.Cross(toEye, tangent));
+                if (up.sqrMagnitude < 1e-6f) up = Vector3.up; // looking straight along the arc
+                var rotation = Quaternion.LookRotation(tangent, up);
                 // Pops in leaving the crate, swells along the way, fades as it reaches the ring.
-                float grow = Mathf.SmoothStep(0f, 1f, (s - .6f) / ArrowSpacing);
-                float fadeOut = Mathf.Clamp01((total - .2f - s) / ArrowSpacing);
-                float size = ArrowSize * grow * Mathf.Lerp(.8f, 1.15f, s / Mathf.Max(1f, total));
+                float grow = Mathf.SmoothStep(0f, 1f, (s - .6f) / spacing);
+                float fadeOut = Mathf.Clamp01((total - .2f - s) / spacing);
+                float size = arrowSize * grow * Mathf.Lerp(.8f, 1.15f, s / Mathf.Max(1f, total));
                 if (size < .02f) continue;
                 Color c = arrowTint;
                 c.a *= fadeOut;
                 Graphics.DrawMesh(_arrowMesh, Matrix4x4.TRS(at, rotation, Vector3.one * size * 1.3f), _shadeMaterial, layer, null, 0, Tint(Shade, fadeOut));
                 Graphics.DrawMesh(_arrowMesh, Matrix4x4.TRS(at, rotation, Vector3.one * size), _arrowMaterial, layer, null, 0, Tint(c, 1f));
+            }
+
+            // A short path ends in a small round dot facing the camera (no ring, beam or text).
+            if (!_markerOnly && total < ShortPath && _count > 1)
+            {
+                Vector3 end = _points[_count - 1];
+                Vector3 toEye = eye - end;
+                var facing = toEye.sqrMagnitude > 1e-4f ? Quaternion.LookRotation(-toEye) : Quaternion.identity;
+                float appear = Mathf.Clamp01((ShortPath - total) / .5f);
+                Graphics.DrawMesh(_dotMesh, Matrix4x4.TRS(end, facing, Vector3.one * EndDotSize * 1.3f), _shadeMaterial, layer, null, 0, Tint(Shade, appear));
+                Graphics.DrawMesh(_dotMesh, Matrix4x4.TRS(end, facing, Vector3.one * EndDotSize), _arrowMaterial, layer, null, 0, Tint(arrowTint, appear));
             }
 
             // Landing ring, flat on what it hits, gently pulsing, with a light beam and the distance above it.
@@ -420,6 +444,27 @@ namespace CoopGame.Player
             return mesh;
         }
 
+        /// <summary>A filled unit-diameter disc in the XY plane (faces along -Z / +Z).</summary>
+        private static Mesh BuildDisc(int segments)
+        {
+            var vertices = new Vector3[segments + 1];
+            var colors = new Color[segments + 1];
+            var triangles = new int[segments * 3];
+            colors[0] = Color.white;
+            for (int i = 0; i < segments; i++)
+            {
+                float a = i * Mathf.PI * 2f / segments;
+                vertices[i + 1] = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0f) * .5f;
+                colors[i + 1] = Color.white;
+                triangles[i * 3] = 0;
+                triangles[i * 3 + 1] = i + 1;
+                triangles[i * 3 + 2] = (i + 1) % segments + 1;
+            }
+            var mesh = new Mesh { name = "ThrowEndDot", hideFlags = HideFlags.DontSave, vertices = vertices, colors = colors, triangles = triangles };
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
         /// <summary>A flat chevron in the XY plane pointing along +Z (seen face-on from +Y after the LookRotation).</summary>
         private static Mesh BuildArrow()
         {
@@ -468,6 +513,7 @@ namespace CoopGame.Player
             if (_ringMesh != null) Destroy(_ringMesh);
             if (_beamMaterial != null) Destroy(_beamMaterial);
             if (_beamMesh != null) Destroy(_beamMesh);
+            if (_dotMesh != null) Destroy(_dotMesh);
             if (_ghostMaterial != null) Destroy(_ghostMaterial);
             if (_shadeMaterial != null) Destroy(_shadeMaterial);
             ShowCargo();

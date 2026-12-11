@@ -69,6 +69,8 @@ namespace CoopGame.Player
         public float RestRegenMultiplier { get; set; } = 1f;
         /// <summary>Cost multiplier for sprint and wall-jump stamina (ConsumeActionStamina); set by the LIGHT STEP card.</summary>
         public float ActionCostMultiplier { get; set; } = 1f;
+        /// <summary>ยาแรงเต็ม item: no stamina is taken before this Time.time.</summary>
+        public float NoDrainUntil { get; set; } = -1f;
         public float CurrentStamina => _currentStamina;
         public float NormalizedStamina => Mathf.Clamp01(_currentStamina / _maxStamina);
         public bool IsExhausted => _isExhausted;
@@ -184,7 +186,7 @@ namespace CoopGame.Player
 
         private void ApplyDrain(float amount)
         {
-            if (_currentStamina <= 0f || CoopGame.Network.DevCheats.InfiniteStamina || CoopGame.Weather.WeatherState.FreeStaminaAt(transform.position)) return;
+            if (_currentStamina <= 0f || Time.time < NoDrainUntil || CoopGame.Network.DevCheats.InfiniteStamina || CoopGame.Weather.WeatherState.FreeStaminaAt(transform.position)) return;
 
             float prev = _currentStamina;
             _currentStamina = Mathf.Max(0f, _currentStamina - amount);

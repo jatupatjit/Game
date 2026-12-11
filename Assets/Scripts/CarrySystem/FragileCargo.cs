@@ -573,16 +573,25 @@ namespace CoopGame.CarrySystem
             if (_isDestroyed || IsSecured || (IsSpawned && !IsServer)) return;
             _nextDamageAllowedAtFixedTime = 0f;
             _queuedDamage = 0;
-            ApplyQueuedDamage(CurrentHP.Value, reason);
+            ApplyQueuedDamage(CurrentHP.Value, reason, true);
         }
 
-        private void ApplyQueuedDamage(int damageAmount, string reason)
+        private void ApplyQueuedDamage(int damageAmount, string reason, bool breakNow = false)
         {
             if (_isDestroyed || damageAmount <= 0) return;
             if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening && !IsServer) return;
             if (Time.fixedTime < _nextDamageAllowedAtFixedTime || CoopGame.Network.DevCheats.GodMode || CoopGame.Weather.WeatherState.CrateProtectedAt(transform.position)) return;
 
-            if (HasPadding) { damageAmount = Mathf.CeilToInt(damageAmount * .5f); _padding.Value = false; }
+            if (!breakNow)
+            {
+                // The กันกระแทก skill of whoever carries or just threw it (50% cut at most), then โล่กันลังแตก (x0.4,
+                // used up, and this hit cannot break the crate); 1 HP at least.
+                bool padded = HasPadding;
+                if (padded) _padding.Value = false;
+                damageAmount = CoopGame.Network.SkillCatalog.GuardDamage(damageAmount, this, LastDetachedCarrierId, LastDetachedTime,
+                    padded ? CoopGame.Network.ItemCatalog.Get(CoopGame.Network.ItemCatalog.CrateShield).Magnitude : 1f);
+                if (padded && CurrentHP.Value > 1) damageAmount = Mathf.Min(damageAmount, CurrentHP.Value - 1);
+            }
             damageAmount = Mathf.Min(damageAmount, CurrentHP.Value);
             int previousHP = CurrentHP.Value;
             int newHP = Mathf.Max(0, CurrentHP.Value - damageAmount);

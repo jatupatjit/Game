@@ -118,6 +118,21 @@ namespace CoopGame.Player
         /// <summary>Owner: 0..1 throw charge while aiming.</summary>
         public float ThrowChargeNow => _aimingThrow ? ThrowCharge : 0f;
 
+        /// <summary>
+        /// Owner: stamina the throw takes from the main bar (George 2026-12-11, like Peak): while Q is held, what a
+        /// release now would cost (3-40% of max by charge); just after release, the cost still waiting for the server
+        /// to let go (on a joined player that is a round trip), so the bar drops at once. 0 otherwise.
+        /// </summary>
+        public float ThrowStaminaPreview
+        {
+            get
+            {
+                float max = _stamina != null ? _stamina.MaxStamina : 100f;
+                if (_aimingThrow) return Mathf.Lerp(_throwStaminaShare.x, _throwStaminaShare.y, ThrowCharge) * max;
+                return _throwCostPending && Time.time - _throwRequestedAt < 1f ? _pendingThrowCost : 0f;
+            }
+        }
+
         /// <summary>Owner, Update: reads F into a tap (lift) or a held catch.</summary>
         private void UpdateCatchInput(bool canAct)
         {
@@ -234,11 +249,12 @@ namespace CoopGame.Player
         /// <summary>The launch velocity the server is asked for at this charge (also what the preview flies).</summary>
         private Vector3 ThrowVelocity(float charge)
         {
-            float pitch = _camera != null ? _camera.Pitch : 0f;
             float yaw = _camera != null ? _camera.Yaw : transform.eulerAngles.y;
-            Vector3 dir = Quaternion.Euler(Mathf.Clamp(pitch - 20f, -60f, 30f), yaw, 0f) * Vector3.forward;
-            float speed = Mathf.Lerp(_throwMinSpeed, _throwMaxSpeed, charge) * Card(CoopGame.Network.CardEffect.LongThrow) * ThrowWeightScale();
-            return dir * speed + Flat(_bodies[Hips].linearVelocity) * .5f;
+            Vector3 dir = Quaternion.Euler(-ThrowElevation, yaw, 0f) * Vector3.forward;
+            float speed = Mathf.Lerp(_throwMinSpeed, _throwMaxSpeed, charge) * Card(CoopGame.Network.CardEffect.LongThrow) * ThrowWeightScale()
+                * CoopGame.Network.SkillCatalog.ThrowSpeedMultiplier(SkillLevel(CoopGame.Network.SkillId.LongThrow));
+            // The host clamps to the same limit, so the preview flies what the crate will.
+            return Vector3.ClampMagnitude(dir * speed + Flat(_bodies[Hips].linearVelocity) * .5f, CarryableObject.ThrowLimitFor(_expedition));
         }
 
         /// <summary>
@@ -261,17 +277,42 @@ namespace CoopGame.Player
         }
 
         /// <summary>
-        /// A strong throw aimed high may be caught by the wind (George 2026-11-30: "high throws can blow the crate
-        /// away"): a random drift sideways and along the throw, growing with charge squared and with how steeply it is
-        /// thrown up. Applied to the real throw only; the preview still shows the intended arc.
+        /// Launch angle in degrees up from flat: the camera pitch less 20 (the arc rises from a level view), held
+        /// between <see cref="_throwElevation"/> x (-10, so a low aim no longer points the path into the ground at the
+        /// thrower's feet) and z (60).
+        /// </summary>
+        private float ThrowElevation
+        {
+            get
+            {
+                float pitch = _camera != null ? _camera.Pitch : 0f;
+                return Mathf.Clamp(20f - pitch, _throwElevation.x, _throwElevation.z);
+            }
+        }
+
+        /// <summary>Top of the green (safe) angle: <see cref="_throwElevation"/> y plus 1 degree per โยนไกล skill level.</summary>
+        private float SafeThrowElevation => Mathf.Min(_throwElevation.z,
+            _throwElevation.y + CoopGame.Network.SkillCatalog.SafeAngleBonus(SkillLevel(CoopGame.Network.SkillId.LongThrow)));
+
+        private int SkillLevel(CoopGame.Network.SkillId skill) => _expedition != null ? _expedition.SkillLevel(skill) : 0;
+
+        /// <summary>True when the aim is above the green angle: the path shows red and the throw may drift.</summary>
+        public bool ThrowAimRisky => ThrowElevation > SafeThrowElevation;
+
+        /// <summary>
+        /// Wind on a steep throw (George 2026-12-11): up to the green angle (35) the throw flies straight; above it
+        /// (red) a random drift sideways and along the throw grows with how far past 35 it is aimed (0 at 35, full at
+        /// 60) and with charge (35% on a tap, full at full charge). Applied to the real throw only; the preview shows
+        /// the intended arc.
         /// </summary>
         private Vector3 ThrowDrift(Vector3 velocity, float charge)
         {
             LastThrowDrift = Vector3.zero;
             float speed = velocity.magnitude;
             if (speed < .01f || _throwDriftMax <= 0f) return velocity;
-            float up = Mathf.Clamp01(velocity.y / speed / .7f); // 0 flat .. 1 at ~45 deg up and steeper
-            float amount = _throwDriftMax * charge * charge * Mathf.Lerp(.25f, 1f, up);
+            float over = Mathf.InverseLerp(SafeThrowElevation, _throwElevation.z, ThrowElevation);
+            if (over <= 0f) return velocity;
+            float amount = _throwDriftMax * over * Mathf.Lerp(.35f, 1f, charge * charge);
             if (amount < .005f) return velocity;
             Vector3 flat = Flat(velocity).sqrMagnitude > 1e-4f ? Flat(velocity).normalized : transform.forward;
             Vector3 side = Vector3.Cross(Vector3.up, flat);
@@ -287,7 +328,7 @@ namespace CoopGame.Player
         {
             if (_carry == null) return;
             if (_throwPreview == null) _throwPreview = ThrowPreview.Create(transform);
-            _throwPreview.Show(_carry, ThrowVelocity(charge), charge, _limbLayer);
+            _throwPreview.Show(_carry, ThrowVelocity(charge), charge, _limbLayer, ThrowAimRisky);
             if (_throwPreview.Landed) _throwMarkPoint = _throwPreview.LandingPoint;
         }
 

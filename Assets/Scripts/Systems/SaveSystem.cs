@@ -32,6 +32,12 @@ namespace CoopGame.Network
             public int glasses;
             public int deliveries;
             public int levelsPlayed;
+            // Lobby skill shop levels 0..SkillCatalog.MaxLevel (SkillCatalog).
+            public int skillStaminaRegen;
+            public int skillImpactGuard;
+            public int skillLongThrow;
+            // Lobby item box unlocks, one bit each (ItemCatalog.Unlock*).
+            public int unlockedBoxItems;
         }
 
         private const string FileName = "save.json";
@@ -129,5 +135,38 @@ namespace CoopGame.Network
         // Gear
         public static bool OwnsGear(int gearBit) => (Current.gearOwned & (1 << gearBit)) != 0;
         public static void MarkGearOwned(int gearBit) { Current.gearOwned |= 1 << gearBit; Save(); }
+
+        // Skills (Lobby skill shop)
+        public static int SkillLevel(SkillId skill) => Mathf.Clamp(skill switch
+        {
+            SkillId.StaminaRegen => Current.skillStaminaRegen,
+            SkillId.ImpactGuard => Current.skillImpactGuard,
+            SkillId.LongThrow => Current.skillLongThrow,
+            _ => 0
+        }, 0, SkillCatalog.MaxLevel);
+
+        public static void SetSkillLevel(SkillId skill, int level)
+        {
+            level = Mathf.Clamp(level, 0, SkillCatalog.MaxLevel);
+            if (SkillLevel(skill) == level) return;
+            switch (skill)
+            {
+                case SkillId.StaminaRegen: Current.skillStaminaRegen = level; break;
+                case SkillId.ImpactGuard: Current.skillImpactGuard = level; break;
+                case SkillId.LongThrow: Current.skillLongThrow = level; break;
+                default: return;
+            }
+            Save();
+        }
+
+        // Item box unlocks (Lobby, ItemCatalog.Unlock*)
+        public static bool HasBoxUnlock(int bit) => bit >= 0 && bit < 31 && (Current.unlockedBoxItems & (1 << bit)) != 0;
+
+        public static void MarkBoxUnlock(int bit)
+        {
+            if (bit < 0 || bit >= 31 || HasBoxUnlock(bit)) return;
+            Current.unlockedBoxItems |= 1 << bit;
+            Save();
+        }
     }
 }

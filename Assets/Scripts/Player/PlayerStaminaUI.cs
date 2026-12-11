@@ -6,10 +6,12 @@ using CoopGame.CarrySystem;
 namespace CoopGame.Player
 {
     /// <summary>
-    /// PlayerStaminaUI generates and manages the local player's Stamina bar and Throw charge meter.
+    /// PlayerStaminaUI generates and manages the local player's Stamina bar.
     /// Visuals come from <see cref="UITheme"/> (low-poly block): chamfered track, stamina green that
-    /// blends to the danger red-orange below <see cref="UITheme.LowRatio"/>, pulsing danger when exhausted,
-    /// orange throw charge. The fill glides smoothly and a ghost trail shows recent loss.
+    /// blends to the danger red-orange below <see cref="UITheme.LowRatio"/>, pulsing danger when exhausted.
+    /// The fill glides smoothly and a ghost trail shows recent loss. A throw uses this same bar (George
+    /// 2026-12-11, like Peak): while Q is held a pulsing piece at the end of the fill shows what the throw will
+    /// take (3-40% of max by charge), and on release the fill drops by it at once.
     /// </summary>
     [RequireComponent(typeof(PlayerStamina))]
     [DisallowMultipleComponent]
@@ -33,7 +35,6 @@ namespace CoopGame.Player
         private PlayerStamina _stamina;
         private PlayerCarry _playerCarry;
         private RagdollCharacter _ragdoll;
-        private Text _throwLabel;
         private PlayerMovement _movement;
         private Wallclimb _wallClimb;
         private PlayerInputReader _inputReader;
@@ -45,9 +46,7 @@ namespace CoopGame.Player
         private Image _staminaFillImage;
         private RectTransform _staminaGhostRect;
         private Image _staminaGhostImage;
-        private RectTransform _throwFillRect;
-        private Image _throwFillImage;
-        private GameObject _throwBarContainer;
+        private Image _throwCostImage;
 
         // Animation state
         private float _displayedStamina = 1.0f;
@@ -58,7 +57,7 @@ namespace CoopGame.Player
 
         // Kit stamina bar size at 1080p reference (art drawn at 1.25x its imported size).
         private const float BarScale = 1.25f, BarWidth = 460f, BarHeight = 34f * BarScale;
-        private static readonly Color ThrowFull = new Color(1f, .55f, .15f);
+        private static readonly Color ThrowCost = new Color(1f, .3f, .22f, .95f);
 
         private void Awake()
         {
@@ -136,10 +135,17 @@ namespace CoopGame.Player
             // The full-ragdoll player aims with Q (RagdollCharacter); the old PlayerCarry is off then.
             bool ragdollThrow = _ragdoll != null && _ragdoll.FullRagdoll;
             bool isChargingThrow = ragdollThrow ? _ragdoll.AimingThrow : (_playerCarry != null && _playerCarry.IsChargingThrow);
-            float throwCharge = ragdollThrow ? _ragdoll.ThrowChargeNow : (_playerCarry != null) ? _playerCarry.CurrentThrowCharge : 0f;
+            // Stamina the throw takes (units): the preview while aiming, the cost not yet paid just after release.
+            float throwCost = ragdollThrow ? _ragdoll.ThrowStaminaPreview
+                : (_playerCarry != null ? _playerCarry.ThrowStaminaCostNow : 0f);
+            float maxStamina = Mathf.Max(1f, _stamina.MaxStamina);
+            float throwShare = Mathf.Clamp01(throwCost / maxStamina);
+            // Released: take the cost off now (a joined player pays when the server lets go, a moment later).
+            if (!isChargingThrow && throwShare > 0f) targetNormStamina = Mathf.Max(0f, targetNormStamina - throwShare);
 
-            // 1. Smoothly glide displayed stamina down/up continuously
+            // 1. Smoothly glide displayed stamina down/up continuously (a released throw drops it at once)
             _displayedStamina = Mathf.MoveTowards(_displayedStamina, targetNormStamina, Time.deltaTime * _smoothDrainSpeed);
+            if (!isChargingThrow && throwShare > 0f) _displayedStamina = Mathf.Min(_displayedStamina, targetNormStamina);
             _displayedStamina = Mathf.Clamp01(_displayedStamina);
 
             // 2. Ghost trail bar lags behind to visually emphasize continuous stamina consumption
@@ -177,23 +183,23 @@ namespace CoopGame.Player
                 UITheme.SetBarFill(_staminaGhostImage, _ghostStamina);
             }
 
-            // 5. Update Throw Charge Bar
-            if (_throwBarContainer != null && _throwFillImage != null)
+            // 5. Throw cost preview: the end of the fill the throw will take, pulsing while Q is held.
+            if (_throwCostImage != null)
             {
-                _throwBarContainer.SetActive(isChargingThrow);
-                if (isChargingThrow)
+                bool show = isChargingThrow && throwShare > 0f && _displayedStamina > 0.001f;
+                if (show)
                 {
-                    UITheme.SetBarFill(_throwFillImage, throwCharge);
-                    // White -> orange as it charges, flashing once full; the bar swells a little at full power.
-                    Color charged = Color.Lerp(new Color(1f, .95f, .8f), ThrowFull, throwCharge);
-                    _throwFillImage.color = throwCharge >= 0.98f
-                        ? Color.Lerp(ThrowFull, Color.white, 0.6f * Mathf.PingPong(Time.time * 8f, 1f))
-                        : charged;
-                    float swell = throwCharge >= 0.98f ? 1.04f + .03f * Mathf.Sin(Time.time * 18f) : 1f;
-                    _throwBarContainer.transform.localScale = Vector3.one * swell;
-                    if (_throwLabel != null)
-                        _throwLabel.text = throwCharge >= 0.98f ? "แรงเต็ม!" : "แรงโยน " + Mathf.RoundToInt(throwCharge * 100f) + "%";
+                    float hi = _displayedStamina;
+                    float lo = Mathf.Max(0f, hi - throwShare);
+                    RectTransform rect = _throwCostImage.rectTransform;
+                    rect.anchorMin = new Vector2(lo, rect.anchorMin.y);
+                    rect.anchorMax = new Vector2(hi, rect.anchorMax.y);
+                    // Brighter and faster when the throw would take more than is left.
+                    bool tooLittle = throwShare > _displayedStamina + 0.001f;
+                    float pulse = Mathf.PingPong(Time.time * (tooLittle ? 6f : 3f), 1f);
+                    _throwCostImage.color = Color.Lerp(ThrowCost, Color.white, (tooLittle ? .6f : .4f) * pulse);
                 }
+                if (_throwCostImage.enabled != show) _throwCostImage.enabled = show;
             }
 
             // 6. Smart Auto-Fade: Visible when active/straining, hidden when idle at 100%
@@ -201,7 +207,7 @@ namespace CoopGame.Player
             bool isClimbing = (_wallClimb != null && _wallClimb.IsClimbing);
             bool isCarrying = (_playerCarry != null && _playerCarry.IsCarrying);
 
-            if (targetNormStamina < 0.999f || isExhausted || isChargingThrow || _ghostStamina < 0.999f || isSprinting || isClimbing || isCarrying)
+            if (targetNormStamina < 0.999f || isExhausted || isChargingThrow || throwShare > 0f || _ghostStamina < 0.999f || isSprinting || isClimbing || isCarrying)
             {
                 _targetAlpha = 1.0f;
                 _fullStaminaTimer = 0f;
@@ -309,6 +315,18 @@ namespace CoopGame.Player
             UITheme.StyleFill(_staminaFillImage, UITheme.Stamina);
             _staminaFillImage.raycastTarget = false;
 
+            // Throw cost piece over the end of the fill (hold Q); its anchors are set each frame.
+            GameObject throwCostObj = new GameObject("StaminaBar_ThrowCost");
+            throwCostObj.transform.SetParent(window.transform, false);
+            RectTransform throwCostRect = throwCostObj.AddComponent<RectTransform>();
+            throwCostRect.anchorMin = Vector2.zero;
+            throwCostRect.anchorMax = new Vector2(0f, 1f);
+            throwCostRect.offsetMin = throwCostRect.offsetMax = Vector2.zero;
+            _throwCostImage = throwCostObj.AddComponent<Image>();
+            UITheme.StyleFill(_throwCostImage, ThrowCost);
+            _throwCostImage.raycastTarget = false;
+            _throwCostImage.enabled = false;
+
             // Frame drawn over the fill, then the carrier icon over the left cap.
             GameObject frameObj = new GameObject("StaminaBar_Frame", typeof(RectTransform), typeof(Image));
             frameObj.transform.SetParent(stamBgObj.transform, false);
@@ -328,70 +346,6 @@ namespace CoopGame.Player
             iconRect.anchoredPosition = new Vector2(w.left * BarScale * 0.5f, 6f);
             iconRect.sizeDelta = new Vector2(76f, 72f);
             UITheme.StyleIcon(iconObj.GetComponent<Image>(), UITheme.IconCarrier);
-
-            // 6. Throw charge bar (hold Q): same kit bar as stamina, just above it, with the throw badge on the
-            //    left cap (IconThrow, cut from the LONG THROW card art) and "แรงโยน NN%" above.
-            _throwBarContainer = new GameObject("ThrowBar_Container", typeof(RectTransform));
-            _throwBarContainer.transform.SetParent(hudRoot.transform, false);
-            RectTransform throwBgRect = (RectTransform)_throwBarContainer.transform;
-            throwBgRect.anchorMin = throwBgRect.anchorMax = new Vector2(0.5f, 0.0f);
-            throwBgRect.pivot = new Vector2(0.5f, 0.5f);
-            throwBgRect.anchoredPosition = new Vector2(0f, BarHeight + 34f + BarHeight * .5f);
-            throwBgRect.sizeDelta = new Vector2(BarWidth, BarHeight);
-
-            Image throwBgImg = _throwBarContainer.AddComponent<Image>();
-            UITheme.StyleShape(throwBgImg, UITheme.StaminaInnerSprite, Color.white);
-            throwBgImg.pixelsPerUnitMultiplier = 1f / BarScale;
-            throwBgImg.raycastTarget = false;
-
-            GameObject throwWindow = new GameObject("ThrowBar_Window", typeof(RectTransform));
-            throwWindow.transform.SetParent(_throwBarContainer.transform, false);
-            var throwWindowRect = (RectTransform)throwWindow.transform;
-            throwWindowRect.anchorMin = Vector2.zero;
-            throwWindowRect.anchorMax = Vector2.one;
-            throwWindowRect.offsetMin = new Vector2(w.left * BarScale, w.bottom * BarScale);
-            throwWindowRect.offsetMax = new Vector2(-w.right * BarScale, -w.top * BarScale);
-
-            // 7. Throw Charge Fill Image
-            GameObject throwFillObj = new GameObject("ThrowBar_Fill");
-            throwFillObj.transform.SetParent(throwWindow.transform, false);
-            _throwFillRect = throwFillObj.AddComponent<RectTransform>();
-            _throwFillRect.anchorMin = Vector2.zero;
-            _throwFillRect.anchorMax = Vector2.one;
-            _throwFillRect.offsetMin = _throwFillRect.offsetMax = Vector2.zero;
-            _throwFillImage = throwFillObj.AddComponent<Image>();
-            UITheme.StyleFill(_throwFillImage, ThrowFull);
-            _throwFillImage.raycastTarget = false;
-
-            GameObject throwFrame = new GameObject("ThrowBar_Frame", typeof(RectTransform), typeof(Image));
-            throwFrame.transform.SetParent(_throwBarContainer.transform, false);
-            var throwFrameRect = (RectTransform)throwFrame.transform;
-            throwFrameRect.anchorMin = Vector2.zero;
-            throwFrameRect.anchorMax = Vector2.one;
-            throwFrameRect.offsetMin = throwFrameRect.offsetMax = Vector2.zero;
-            Image throwFrameImg = throwFrame.GetComponent<Image>();
-            UITheme.StyleShape(throwFrameImg, UITheme.StaminaFrameSprite, Color.white);
-            throwFrameImg.pixelsPerUnitMultiplier = 1f / BarScale;
-            throwFrameImg.raycastTarget = false;
-
-            GameObject throwIcon = new GameObject("ThrowIcon", typeof(RectTransform), typeof(Image));
-            throwIcon.transform.SetParent(_throwBarContainer.transform, false);
-            var throwIconRect = (RectTransform)throwIcon.transform;
-            throwIconRect.anchorMin = throwIconRect.anchorMax = new Vector2(0f, 0.5f);
-            throwIconRect.anchoredPosition = new Vector2(w.left * BarScale * 0.5f, 4f);
-            throwIconRect.sizeDelta = new Vector2(78f, 78f);
-            UITheme.StyleIcon(throwIcon.GetComponent<Image>(), UITheme.IconThrow);
-
-            _throwLabel = UITheme.MakeText(_throwBarContainer.transform, "ThrowLabel", "", 22, UITextRole.Primary, TextAnchor.MiddleCenter);
-            var labelRect = (RectTransform)_throwLabel.transform;
-            labelRect.anchorMin = labelRect.anchorMax = new Vector2(0.5f, 1f);
-            labelRect.pivot = new Vector2(0.5f, 0f);
-            labelRect.anchoredPosition = new Vector2(0f, 2f);
-            labelRect.sizeDelta = new Vector2(300f, 30f);
-            _throwLabel.horizontalOverflow = HorizontalWrapMode.Overflow;
-            UITheme.AddOutline(_throwLabel, 2f);
-
-            _throwBarContainer.SetActive(false);
         }
     }
 }

@@ -292,6 +292,8 @@ namespace CoopGame.CarrySystem
             : ((_netHandState.Value & (1 << 3)) != 0);
         public CarryableObject CurrentCarryable => _currentCarryable;
         public float CurrentThrowCharge => _currentThrowCharge;
+        /// <summary>Stamina a release now would cost (the stamina bar shows it while charging).</summary>
+        public float ThrowStaminaCostNow => IsChargingThrow ? Mathf.Lerp(8f, _maxThrowStaminaCost, _currentThrowCharge) : 0f;
         public bool IsChargingThrow => HasLocalInput
             ? _isChargingThrow
             : ((_netHandState.Value & (1 << 4)) != 0);

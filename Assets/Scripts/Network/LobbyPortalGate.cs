@@ -7,8 +7,9 @@ using UnityEngine.SceneManagement;
 namespace CoopGame.Network
 {
     /// <summary>
-    /// Opens a shared portal when a nearby player presses Interact, then loads the destination
-    /// for the whole NGO session when a player walks into the portal entry zone.
+    /// Opens a shared portal when a nearby player presses Interact (or picks a level on the level map), then loads
+    /// the destination for the whole NGO session when a player walks into the portal entry zone. Picking a level
+    /// never warps straight away: it only sets the destination and opens the portal (George 2026-12-11).
     /// </summary>
     [DisallowMultipleComponent]
     [RequireComponent(typeof(NetworkObject))]
@@ -36,9 +37,25 @@ namespace CoopGame.Network
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server);
 
+        /// <summary>Build index picked on the level map; -1 uses <see cref="_destinationSceneName"/>.</summary>
+        private readonly NetworkVariable<int> _chosenBuildIndex = new(
+            -1,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server);
+
         private PlayerInputReader _localInputReader;
         private Transform _localPlayerTransform;
         private bool _sceneLoadRequested;
+        // Server: players standing in the entry zone on the last check. Only a player who steps in from outside
+        // loads the level, so someone already standing there when the portal opens is not warped at once.
+        private readonly System.Collections.Generic.HashSet<ulong> _insideEntry = new();
+        private bool _seedEntry = true;
+
+        /// <summary>The Lobby portal in the loaded scene (spawned), or null.</summary>
+        public static LobbyPortalGate Active { get; private set; }
+
+        /// <summary>Build index the portal leads to, or -1 when it is closed.</summary>
+        public int OpenDestination => _portalActivated.Value ? DestinationBuildIndex() : -1;
 
         private void Awake()
         {
@@ -59,6 +76,7 @@ namespace CoopGame.Network
         public override void OnNetworkSpawn()
         {
             base.OnNetworkSpawn();
+            Active = this;
             _portalActivated.OnValueChanged += OnPortalActivatedChanged;
             ApplyPortalState(_portalActivated.Value);
             SetInteractionPromptVisible(false);
@@ -67,7 +85,8 @@ namespace CoopGame.Network
 
         private void Update()
         {
-            bool canInteract = IsSpawned && !_portalActivated.Value && !LevelMap.IsOpen &&
+            // With the level map the switch stays usable after the portal opens, so the team can change the level.
+            bool canInteract = IsSpawned && (_openLevelMap || !_portalActivated.Value) && !LevelMap.IsOpen &&
                                _localPlayerTransform != null && _interactionPoint != null;
             bool isNearby = canInteract &&
                             (_localPlayerTransform.position - _interactionPoint.position).sqrMagnitude <=
@@ -77,6 +96,7 @@ namespace CoopGame.Network
 
         public override void OnNetworkDespawn()
         {
+            if (Active == this) Active = null;
             _portalActivated.OnValueChanged -= OnPortalActivatedChanged;
             SetInteractionPromptVisible(false);
             UnbindLocalPlayerInput();
@@ -93,16 +113,47 @@ namespace CoopGame.Network
                 return;
 
             Bounds entryBounds = _portalEntryZone.bounds;
+            bool seeding = _seedEntry;
+            _seedEntry = false;
             foreach (NetworkClient client in manager.ConnectedClientsList)
             {
                 NetworkObject playerObject = client.PlayerObject;
-                if (playerObject != null && entryBounds.Contains(playerObject.transform.position))
-                {
-                    _sceneLoadRequested = true;
-                    StartCoroutine(LoadDestinationAfterEntry(manager));
-                    return;
-                }
+                bool inside = playerObject != null && entryBounds.Contains(playerObject.transform.position);
+                if (!inside) { _insideEntry.Remove(client.ClientId); continue; }
+                if (!_insideEntry.Add(client.ClientId) || seeding)
+                    continue;
+
+                _sceneLoadRequested = true;
+                StartCoroutine(LoadDestinationAfterEntry(manager));
+                return;
             }
+        }
+
+        /// <summary>
+        /// Server: the level map picked <paramref name="buildIndex"/>. Sets the destination and opens the portal;
+        /// the level loads only when a player walks in. Returns false when the scene cannot be loaded.
+        /// </summary>
+        public bool ServerOpenFor(int buildIndex)
+        {
+            if (!IsServer || _sceneLoadRequested || buildIndex < 0 || buildIndex >= SceneManager.sceneCountInBuildSettings ||
+                !Application.CanStreamedLevelBeLoaded(buildIndex))
+                return false;
+
+            NetworkManager manager = NetworkManager.Singleton;
+            if (manager == null || !manager.NetworkConfig.EnableSceneManagement || manager.SceneManager == null)
+            {
+                Debug.LogError("[LobbyPortalGate] NGO scene management must be enabled on NetworkManager.", this);
+                return false;
+            }
+
+            _chosenBuildIndex.Value = buildIndex;
+            if (!_portalActivated.Value)
+            {
+                _insideEntry.Clear();
+                _seedEntry = true;
+                _portalActivated.Value = true;
+            }
+            return true;
         }
 
         private IEnumerator BindLocalPlayerInput()
@@ -141,7 +192,7 @@ namespace CoopGame.Network
 
         private void TryRequestActivate()
         {
-            if (_localPlayerTransform == null || _portalActivated.Value || _interactionPoint == null)
+            if (_localPlayerTransform == null || (_portalActivated.Value && !_openLevelMap) || _interactionPoint == null)
                 return;
 
             if (Vector3.Distance(_localPlayerTransform.position, _interactionPoint.position) > _interactionDistance)
@@ -153,7 +204,7 @@ namespace CoopGame.Network
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
         private void RequestActivatePortalRpc(RpcParams rpcParams = default)
         {
-            if (!IsServer || _portalActivated.Value)
+            if (!IsServer || (_portalActivated.Value && !_openLevelMap))
                 return;
 
             NetworkManager manager = NetworkManager.Singleton;
@@ -186,10 +237,12 @@ namespace CoopGame.Network
                 return;
             }
 
+            _insideEntry.Clear();
+            _seedEntry = true;
             _portalActivated.Value = true;
         }
 
-        /// <summary>Everyone: show the level map; the host picks the level there (M opens it again).</summary>
+        /// <summary>Everyone: show the level map; a pick there opens the portal to that level (M opens it again).</summary>
         [Rpc(SendTo.Everyone)]
         private void OpenLevelMapRpc() => LevelMap.SetOpen(true);
 
@@ -204,7 +257,9 @@ namespace CoopGame.Network
                 yield break;
             }
 
-            if (!TryGetDestinationScenePath(out string scenePath))
+            int buildIndex = DestinationBuildIndex();
+            string scenePath = buildIndex >= 0 ? SceneUtility.GetScenePathByBuildIndex(buildIndex) : null;
+            if (string.IsNullOrEmpty(scenePath))
             {
                 Debug.LogError($"[LobbyPortalGate] Destination scene '{_destinationSceneName}' is no longer available in Build Settings.", this);
                 _sceneLoadRequested = false;
@@ -214,9 +269,18 @@ namespace CoopGame.Network
             SceneEventProgressStatus status = manager.SceneManager.LoadScene(scenePath, LoadSceneMode.Single);
             if (status != SceneEventProgressStatus.Started)
             {
-                Debug.LogError($"[LobbyPortalGate] NGO failed to start scene load for '{_destinationSceneName}': {status}.", this);
+                Debug.LogError($"[LobbyPortalGate] NGO failed to start scene load for '{scenePath}': {status}.", this);
                 _sceneLoadRequested = false;
             }
+        }
+
+        /// <summary>The level map's pick, else the serialized destination scene; -1 when neither is in the build.</summary>
+        private int DestinationBuildIndex()
+        {
+            int chosen = _chosenBuildIndex.Value;
+            if (chosen >= 0 && chosen < SceneManager.sceneCountInBuildSettings)
+                return chosen;
+            return TryGetDestinationScenePath(out string path) ? SceneUtility.GetBuildIndexByScenePath(path) : -1;
         }
 
         private void OnPortalActivatedChanged(bool previousValue, bool newValue)

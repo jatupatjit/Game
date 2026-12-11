@@ -73,6 +73,9 @@ namespace CoopGame.Weather
             var local = TrapClock.LocalPlayer;
             var ragdoll = local != null ? local.GetComponent<RagdollCharacter>() : null;
             bool fullRagdoll = ragdoll != null && ragdoll.isActiveAndEnabled && ragdoll.FullRagdoll;
+            // The กันลมกันลื่น item: the wind does not push this machine's player while it lasts (crates still drift).
+            var expedition = local != null ? local.GetComponent<CoopGame.Network.PlayerExpeditionState>() : null;
+            bool windGuard = expedition != null && expedition.WindGuardActive;
             bool authority = TrapClock.IsAuthority;
             s_bodies.Clear();
             for (int i = 0; i < count; i++)
@@ -82,7 +85,7 @@ namespace CoopGame.Weather
                 Rigidbody body = other.attachedRigidbody;
                 if (fullRagdoll && ragdoll.OwnsCollider(other))
                 {
-                    if (body != null && !body.isKinematic && s_bodies.Add(body)) body.AddForce(dir * (_playerAcceleration * Gust), ForceMode.Acceleration);
+                    if (!windGuard && body != null && !body.isKinematic && s_bodies.Add(body)) body.AddForce(dir * (_playerAcceleration * Gust), ForceMode.Acceleration);
                     continue;
                 }
                 if (authority && body != null && !body.isKinematic && body.GetComponent<FragileCargo>() != null && s_bodies.Add(body))
