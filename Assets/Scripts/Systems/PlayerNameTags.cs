@@ -45,7 +45,8 @@ namespace CoopGame.Network
             ShownNames = ShownIcons = ShownEdge = 0;
             var manager = NetworkManager.Singleton;
             bool live = manager != null && manager.IsListening && manager.LocalClient != null;
-            bool hidden = !live || PhotoMode.IsOn || TitleScreen.IsVisible || MissionFailUI.IsVisible || LevelMap.IsOpen;
+            bool hidden = !live || PhotoMode.IsOn || TitleScreen.IsVisible || MissionFailUI.IsVisible || LevelMap.IsOpen
+                || UIPanels.ShopOpen || PauseMenu.IsPaused;
             var view = Camera.main;
             if (_overlay == null) BuildOverlay();
             _group.alpha = hidden || view == null ? 0f : 1f;
@@ -179,7 +180,7 @@ namespace CoopGame.Network
                 _rect.anchoredPosition = local;
                 if (showName) ShownNames++;
                 else if (off) ShownEdge++;
-                else ShownIcons++;
+                else if (!helpPrompt) ShownIcons++;
             }
 
             private static void SetActive(GameObject go, bool on)

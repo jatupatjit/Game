@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -47,7 +48,10 @@ namespace CoopGame.Traps
         // Server
         private float _holdSeconds;
         private float _held;
-        private float _lastHeldAt = -10f;
+        // Server: last grip report per client; a client that lets go is dropped at once.
+        private readonly Dictionary<ulong, float> _heldBy = new();
+        private readonly List<ulong> _staleHolders = new();
+        private bool _reportedGrip;
         private float _brokenAt;
         // Client
         private float _nextReport;
@@ -112,16 +116,40 @@ namespace CoopGame.Traps
                 _localClimb = player != null ? player.GetComponent<Wallclimb>() : null;
                 if (_localClimb == null) return;
             }
-            if (!_localClimb.IsGripping(transform) || Time.time < _nextReport) return;
+            bool gripping = _localClimb.IsGripping(transform);
+            if (!gripping)
+            {
+                // Let go: tell the server now so the timer stops with the hand, not up to a timeout later.
+                if (_reportedGrip) { _reportedGrip = false; _nextReport = 0f; if (IsServer) MarkReleased(NetworkManager.LocalClientId); else ReleasedRpc(); }
+                return;
+            }
+            if (Time.time < _nextReport) return;
             _nextReport = Time.time + ReportInterval;
-            if (IsServer) _lastHeldAt = Time.time;
+            _reportedGrip = true;
+            if (IsServer) MarkHeld(NetworkManager.LocalClientId);
             else HeldRpc();
         }
 
         [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-        private void HeldRpc()
+        private void HeldRpc(RpcParams rpcParams = default) => MarkHeld(rpcParams.Receive.SenderClientId);
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+        private void ReleasedRpc(RpcParams rpcParams = default) => MarkReleased(rpcParams.Receive.SenderClientId);
+
+        private void MarkHeld(ulong clientId)
         {
-            if (_phase.Value != (byte)Phase.Broken) _lastHeldAt = Time.time;
+            if (_phase.Value != (byte)Phase.Broken) _heldBy[clientId] = Time.time;
+        }
+
+        private void MarkReleased(ulong clientId) => _heldBy.Remove(clientId);
+
+        // Server: someone still holds it (a lost report still runs out after HeldTimeout).
+        private bool AnyoneHolding()
+        {
+            _staleHolders.Clear();
+            foreach (var pair in _heldBy) if (Time.time - pair.Value > HeldTimeout) _staleHolders.Add(pair.Key);
+            foreach (ulong id in _staleHolders) _heldBy.Remove(id);
+            return _heldBy.Count > 0;
         }
 
         private void ServerTick()
@@ -134,7 +162,7 @@ namespace CoopGame.Traps
                 _phase.Value = (byte)Phase.Solid;
                 return;
             }
-            bool held = Time.time - _lastHeldAt <= HeldTimeout;
+            bool held = AnyoneHolding();
             if (held)
             {
                 _held += Time.deltaTime;

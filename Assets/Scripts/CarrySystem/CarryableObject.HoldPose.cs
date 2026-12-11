@@ -42,6 +42,9 @@ namespace CoopGame.CarrySystem
         // locks into the catcher's hands instead of drifting down to the ground first.
         private const float CatchSnapSeconds = .35f, CatchSnapGain = .6f;
         private float _catchSnapUntil = -1f;
+        // When this pose drive last (re)started: a heavy crate dragged solo (no pose drive) and then lifted by a
+        // second carrier must ease up from that moment, not from the first grab.
+        private float _holdPoseStartedAt = -10f, _holdPoseLastAt = -10f;
 
         /// <summary>Server: the crate was just caught; snap it into the hands.</summary>
         public void SnapIntoHands() => _catchSnapUntil = Time.fixedTime + CatchSnapSeconds;
@@ -97,6 +100,9 @@ namespace CoopGame.CarrySystem
                 count++;
             }
             if (count == 0) return;
+            if (Time.fixedTime - _holdPoseLastAt > Time.fixedDeltaTime * 2.5f) _holdPoseStartedAt = Time.fixedTime;
+            _holdPoseLastAt = Time.fixedTime;
+            float liftStart = Mathf.Max(earliestAttach, _holdPoseStartedAt);
             anchorCentre /= count;
             gripCentre /= count;
 
@@ -126,7 +132,7 @@ namespace CoopGame.CarrySystem
             targetPosition /= count;
 
             // Ease in after a grab so a resting crate is lifted, not snapped, into the hands.
-            float settle = Mathf.SmoothStep(.15f, 1f, Mathf.Clamp01((Time.fixedTime - earliestAttach) / HoldSettleSeconds));
+            float settle = Mathf.SmoothStep(.15f, 1f, Mathf.Clamp01((Time.fixedTime - liftStart) / HoldSettleSeconds));
             bool snapping = Time.fixedTime < _catchSnapUntil;
             if (snapping) settle = 1f;
             float gain = HoldTrackGain * settle;
@@ -155,7 +161,7 @@ namespace CoopGame.CarrySystem
                 correction += side * (Vector3.Dot(error, side) * (HoldTrackGain - HoldGroundGain));
             }
             Vector3 velocity = intent * settle + correction * (settle / dt);
-            if (!snapping && Time.fixedTime - earliestAttach < LiftInSeconds && velocity.y > 0f)
+            if (!snapping && Time.fixedTime - liftStart < LiftInSeconds && velocity.y > 0f)
             {
                 float heavyMass = CoopGame.Network.MischiefSettings.Current.HeavyMass;
                 float heaviness = heavyMass > 0f ? Mathf.Clamp01(TotalMass / heavyMass) : 0f;
