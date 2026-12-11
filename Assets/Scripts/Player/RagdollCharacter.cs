@@ -1792,7 +1792,37 @@ namespace CoopGame.Player
             _pendingThrowCost = Mathf.Lerp(_throwStaminaShare.x, _throwStaminaShare.y, charge) * max;
             _throwCostPending = true;
             if (HasAuthority) ServerThrow(velocity);
-            else ThrowCarryRpc(velocity);
+            else
+            {
+                // Joined player: let go of the crate now. The hand joints otherwise stay on the replica for a round
+                // trip while the host already flies it away, so the crate yanks the arms (and the camera) along.
+                ReleaseCarryHands();
+                _throwHandsReleasedAt = Time.time;
+                ThrowCarryRpc(velocity);
+            }
+        }
+
+        private float _throwHandsReleasedAt = -10f;
+
+        private void ReleaseCarryHands()
+        {
+            for (int h = 0; h < 2; h++)
+            {
+                if (_carryHand[h] != null) Destroy(_carryHand[h]);
+                _carryHand[h] = null;
+            }
+        }
+
+        /// <summary>Owner: the hands were let go for a throw the server then refused (still carrying a while later):
+        /// grip the crate again.</summary>
+        private void RegripAfterRefusedThrow()
+        {
+            if (_carry == null || _carryHand[0] != null || _throwHandsReleasedAt < 0f || Time.time - _throwHandsReleasedAt < 1f) return;
+            _throwHandsReleasedAt = -10f;
+            var cargoBody = _carry.GetComponent<Rigidbody>();
+            if (cargoBody == null) return;
+            AttachCarryHand(0, cargoBody, _carry.transform.TransformPoint(_carryLocalL));
+            AttachCarryHand(1, cargoBody, _carry.transform.TransformPoint(_carryLocalR));
         }
 
         private void RequestDrop(bool exhausted = false)
@@ -1844,11 +1874,8 @@ namespace CoopGame.Player
 
         private void OnCarryEnded()
         {
-            for (int h = 0; h < 2; h++)
-            {
-                if (_carryHand[h] != null) Destroy(_carryHand[h]);
-                _carryHand[h] = null;
-            }
+            ReleaseCarryHands();
+            _throwHandsReleasedAt = -10f;
             // Collisions come back once the body has stepped clear, so a set-down crate is not shoved.
             if (_carry != null) { _ignoredAfterCarry = _carry; _ignoredAfterCarrySince = Time.time; }
             if (_carry != null && _throwCostPending && _stamina != null) _stamina.ConsumeStamina(_pendingThrowCost);
@@ -1864,6 +1891,7 @@ namespace CoopGame.Player
         {
             RestoreCargoCollisionWhenClear();
             if (_carry == null) return;
+            RegripAfterRefusedThrow();
             // The crate is held in front of the body (which turns at CarryTurnRate), walking input stays camera-relative.
             Vector3 heading = bodyFacing * Vector3.forward;
             Vector3 direction = Vector3.ClampMagnitude(facing * new Vector3(move.x, 0f, move.y), 1f);

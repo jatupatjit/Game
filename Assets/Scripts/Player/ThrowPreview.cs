@@ -14,6 +14,8 @@ namespace CoopGame.Player
     /// the distance as text. While aiming, the carried crate is drawn as a faint ghost (<see cref="CargoGhostAlpha"/>)
     /// so it does not hide the path. Only on the thrower's screen; nothing is sent over the network.
     /// </summary>
+    // After PlayerCameraController (60): the arrows face the camera where it is this frame, not where it was.
+    [DefaultExecutionOrder(70)]
     public sealed class ThrowPreview : MonoBehaviour
     {
         private const int MaxSteps = 180;          // 3.6 s at 50 Hz
@@ -41,6 +43,17 @@ namespace CoopGame.Player
         private readonly List<(MeshFilter mesh, Transform at)> _ghostParts = new();
         private int _count;
         private bool _visible, _landed, _markerOnly;
+        // Last simulated throw (reused while the aim holds still) and the cached line colour gradient.
+        private const float ResimMaxAge = .1f, ResimMove = .02f, ResimSpeed = .05f;
+        private CarryableObject _simCargo;
+        private int _simMask;
+        private float _simAt = -10f;
+        private Vector3 _simStart, _simVelocity;
+        private readonly Gradient _fade = new Gradient();
+        private readonly GradientColorKey[] _fadeColors = new GradientColorKey[2];
+        private readonly GradientAlphaKey[] _fadeAlphas = new GradientAlphaKey[3];
+        private Color _fadeTint;
+        private bool _fadeSet;
         private Vector3 _landPoint, _landNormal;
 
         /// <summary>
@@ -131,6 +144,7 @@ namespace CoopGame.Player
             if (!ShowLandingMark) { Hide(); return; }
             ShowCargo();
             _markerOnly = true;
+            _simCargo = null;
             _visible = true;
             _landed = true;
             _landPoint = point;
@@ -142,6 +156,7 @@ namespace CoopGame.Player
 
         public void Hide()
         {
+            _simCargo = null;
             _visible = false;
             _markerOnly = false;
             if (_line != null) _line.enabled = false;
@@ -185,18 +200,39 @@ namespace CoopGame.Player
             Vector3 start = body != null ? body.worldCenterOfMass : cargo.transform.position;
             float damping = body != null ? body.linearDamping : 0f;
             float radius = CargoRadius(cargo);
-            Simulate(cargo, start, velocity, damping, radius, ~(1 << ignoreLayer));
+            // The path only changes when the throw does: an unchanged aim reuses the last path (each run is up to
+            // 90 sphere sweeps).
+            int mask = ~(1 << ignoreLayer);
+            bool same = _simCargo == cargo && _simMask == mask && Time.time - _simAt < ResimMaxAge &&
+                        (start - _simStart).sqrMagnitude < ResimMove * ResimMove &&
+                        (velocity - _simVelocity).sqrMagnitude < ResimSpeed * ResimSpeed;
+            if (!same)
+            {
+                Simulate(cargo, start, velocity, damping, radius, mask);
+                _simCargo = cargo; _simMask = mask; _simAt = Time.time; _simStart = start; _simVelocity = velocity;
+            }
 
             Color tint = Color.Lerp(Weak, Strong, charge);
             _lineMaterial.SetColor("_Color", Color.white);
             _arrowMaterial.SetColor("_Color", tint);
             _ringMaterial.SetColor("_Color", _landNormal.y > .6f ? Ground : Wall);
-            var fade = new Gradient();
-            fade.SetKeys(new[] { new GradientColorKey(tint, 0f), new GradientColorKey(tint, 1f) },
-                new[] { new GradientAlphaKey(.15f, 0f), new GradientAlphaKey(tint.a, .25f), new GradientAlphaKey(tint.a, 1f) });
-            _line.colorGradient = fade;
-            _line.positionCount = _count;
-            _line.SetPositions(_points);
+            if (tint != _fadeTint || !_fadeSet)
+            {
+                _fadeTint = tint;
+                _fadeSet = true;
+                _fadeColors[0] = new GradientColorKey(tint, 0f);
+                _fadeColors[1] = new GradientColorKey(tint, 1f);
+                _fadeAlphas[0] = new GradientAlphaKey(.15f, 0f);
+                _fadeAlphas[1] = new GradientAlphaKey(tint.a, .25f);
+                _fadeAlphas[2] = new GradientAlphaKey(tint.a, 1f);
+                _fade.SetKeys(_fadeColors, _fadeAlphas);
+                _line.colorGradient = _fade;
+            }
+            if (!same || !_line.enabled)
+            {
+                _line.positionCount = _count;
+                _line.SetPositions(_points);
+            }
             _line.enabled = _count > 1;
             _visible = true;
             GhostCargo(cargo);
@@ -225,25 +261,31 @@ namespace CoopGame.Player
             _count = 1;
             _landed = false;
             _landNormal = Vector3.up;
+            // Every physics step is a point on the curve, but the sphere is swept over two steps at a time (half the
+            // casts; the chord of two 20 ms steps is within millimetres of the arc).
+            Vector3 sweepFrom = p;
+            int sweepIndex = 0;
             for (int i = 0; i < MaxSteps; i++)
             {
                 // PhysX order: gravity into the velocity, damping, then the move.
                 v += g * dt;
                 v *= 1f / (1f + dt * damping);
-                Vector3 next = p + v * dt;
-                Vector3 step = next - p;
+                p += v * dt;
+                Add(p);
+                if ((i & 1) == 0 && i < MaxSteps - 1) continue;
+                Vector3 step = p - sweepFrom;
                 float dist = step.magnitude;
-                if (dist > 1e-5f && FirstHit(cargo, p, step / dist, dist, radius, mask, out RaycastHit hit))
+                if (dist > 1e-5f && FirstHit(cargo, sweepFrom, step / dist, dist, radius, mask, out RaycastHit hit))
                 {
-                    Vector3 centre = p + step / dist * hit.distance;
-                    Add(centre);
+                    _count = sweepIndex + 1;
+                    Add(sweepFrom + step / dist * hit.distance);
                     _landed = true;
                     _landPoint = hit.point;
                     _landNormal = hit.normal;
                     return;
                 }
-                p = next;
-                Add(p);
+                sweepFrom = p;
+                sweepIndex = _count - 1;
             }
             _landPoint = p;
         }

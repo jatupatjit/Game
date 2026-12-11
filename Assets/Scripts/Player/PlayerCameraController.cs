@@ -107,6 +107,10 @@ namespace CoopGame.Player
         [Tooltip("Throw aim: degrees kept between the landing ring and the bottom of the screen.")]
         [SerializeField] private float _aimLandingMargin = 14f;
         private float _landingPitchFloor = -90f; // smoothed lowest view pitch that still shows the landing ring
+        private float _aimShiftShare = -1f, _aimShiftShareVel; // eased share (0..1) of the aim shift a wall allows; -1 = unset
+        private readonly RaycastHit[] _shiftHits = new RaycastHit[16];
+        private readonly Collider[] _blockHits = new Collider[16];
+        private float _pullInVel;
 
         // Cached colliders on this player to ignore during occlusion check
         private readonly HashSet<Collider> _selfColliders = new HashSet<Collider>();
@@ -448,23 +452,30 @@ namespace CoopGame.Player
             if (_wasAiming && !aiming) _aimReleasedAt = Time.time;
             _wasAiming = aiming;
             bool holdView = aiming || (!inFirstPerson && Time.time - _aimReleasedAt < _aimHoldAfterRelease);
-            // Linear progress, drawn through a smoothstep below, so the camera starts and stops gently.
-            float easeTime = holdView ? _aimEaseInTime : _aimEaseOutTime;
-            _aimProgress = Mathf.MoveTowards(_aimProgress, holdView ? 1f : 0f, easeTime > 1e-3f ? Time.deltaTime / easeTime : 1f);
+            // Linear progress, drawn through a smoothstep below, so the camera starts and stops gently. In the hold
+            // after a release the view stays where it was (a quick tap used to keep gliding up after the throw).
+            bool holdAfterRelease = holdView && !aiming;
+            if (!holdAfterRelease)
+            {
+                float easeTime = holdView ? _aimEaseInTime : _aimEaseOutTime;
+                _aimProgress = Mathf.MoveTowards(_aimProgress, holdView ? 1f : 0f, easeTime > 1e-3f ? Time.deltaTime / easeTime : 1f);
+            }
             _aimBlend = Mathf.SmoothStep(0f, 1f, _aimProgress);
-            // Looking up to throw far used to push the landing ring below the screen. While aiming,
-            // the view (not the aim: ThrowVelocity reads Pitch) stops tilting up once the ring would leave the bottom.
-            float floor = -90f;
-            if (aiming && _fullRagdoll.TryGetThrowLanding(out Vector3 landing))
+            // Looking up to throw far used to push the landing ring below the screen. While aiming, the view (not the
+            // aim: ThrowVelocity reads Pitch) stops tilting up once the ring would leave the bottom. Only while the
+            // ring is drawn (ThrowPreview.ShowLandingMark); without it the floor only yanked the pitch. After the
+            // release the floor stays put and fades out with _aimBlend instead of sliding to -90 (a pitch jerk).
+            if (!ThrowPreview.ShowLandingMark || _aimBlend <= 1e-3f) _landingPitchFloor = -90f;
+            else if (aiming && _fullRagdoll.TryGetThrowLanding(out Vector3 landing))
             {
                 Vector3 eye = pivotPosition + Vector3.up * _aimRaise;
                 Vector3 toLanding = landing - eye;
                 float flat = Mathf.Max(new Vector2(toLanding.x, toLanding.z).magnitude, .01f);
                 float below = Mathf.Atan2(-toLanding.y, flat) * Mathf.Rad2Deg;
-                floor = below - (_playerCamera.fieldOfView * .5f - _aimLandingMargin);
+                float floor = below - (_playerCamera.fieldOfView * .5f - _aimLandingMargin);
                 if (_landingPitchFloor < -89f) _landingPitchFloor = Mathf.Min(floor, _pitch);
+                _landingPitchFloor = Mathf.Lerp(_landingPitchFloor, floor, 1f - Mathf.Exp(-8f * Time.deltaTime));
             }
-            _landingPitchFloor = Mathf.Lerp(_landingPitchFloor, floor, 1f - Mathf.Exp(-8f * Time.deltaTime));
             if (_aimBlend > 1e-3f && _landingPitchFloor > _pitch)
                 targetRotation = Quaternion.Euler(Mathf.Lerp(_pitch, Mathf.Min(_landingPitchFloor, _maxPitch), _aimBlend), _yaw, 0f);
             bool hideBody = inFirstPerson;
@@ -488,20 +499,29 @@ namespace CoopGame.Player
                 if (_aimBlend > 1e-3f)
                 {
                     Vector3 shift = Vector3.up * (_aimRaise * _aimBlend) + HorizontalRight * (_aimSideShift * _aimBlend);
-                    // Stop under a ceiling / beside a wall instead of passing through it.
+                    // Stop under a ceiling / beside a wall instead of passing through it. The allowed share is eased
+                    // (quick in, slower out) so an edge sliding past does not snap the view; PushOutOfWalls below
+                    // still keeps the pivot out of the wall while it catches up.
                     float shiftLength = shift.magnitude;
+                    float allowedShare = 1f;
                     if (shiftLength > 1e-3f)
                     {
                         float allowed = shiftLength;
-                        foreach (RaycastHit hit in Physics.SphereCastAll(pivotPosition, _collisionRadius, shift / shiftLength, shiftLength,
-                                     _obstacleLayers, QueryTriggerInteraction.Ignore))
-                            if (!IsIgnoredObstacle(hit.collider) && hit.distance < allowed) allowed = hit.distance;
-                        shift *= allowed / shiftLength;
+                        int n = Physics.SphereCastNonAlloc(pivotPosition, _collisionRadius, shift / shiftLength, _shiftHits, shiftLength,
+                            _obstacleLayers, QueryTriggerInteraction.Ignore);
+                        for (int i = 0; i < n; i++)
+                            if (_shiftHits[i].distance < allowed && !IsIgnoredObstacle(_shiftHits[i].collider)) allowed = _shiftHits[i].distance;
+                        allowedShare = allowed / shiftLength;
                     }
+                    if (_aimShiftShare < 0f) _aimShiftShare = allowedShare;
+                    _aimShiftShare = Mathf.SmoothDamp(_aimShiftShare, allowedShare, ref _aimShiftShareVel,
+                        allowedShare < _aimShiftShare ? .06f : .25f, Mathf.Infinity, Time.deltaTime);
+                    shift *= Mathf.Clamp01(_aimShiftShare);
                     pivotPosition += shift;
                     if (physicsBody) pivotPosition = PushOutOfWalls(pivotPosition, _collisionRadius);
                     aimDistance = _aimPullBack * _aimBlend;
                 }
+                else { _aimShiftShare = -1f; _aimShiftShareVel = 0f; }
                 float castDistance = _currentDistance + aimDistance;
 
                 float targetDistance = castDistance;
@@ -526,8 +546,24 @@ namespace CoopGame.Player
 
                 // Pull in instantly so the camera never clips a wall, but ease back out so it
                 // does not snap when sliding past an edge.
-                if (targetDistance < _resolvedDistance || _resolvedDistance <= 0f) _resolvedDistance = targetDistance;
-                else _resolvedDistance = Mathf.Lerp(_resolvedDistance, targetDistance, Time.deltaTime * _zoomSpeed);
+                // While the throw-aim view blends, the shoulder shift swings the camera line past
+                // walls; glide in quickly instead of jumping, as long as the camera is not inside one.
+                if (_resolvedDistance <= 0f) { _resolvedDistance = targetDistance; _pullInVel = 0f; }
+                else if (targetDistance < _resolvedDistance)
+                {
+                    if (_aimBlend > 1e-3f)
+                    {
+                        // A glide that lags slightly into a wall is pushed back out sideways below (PushOutOfWalls;
+                        // aiming always runs on the physics body), which moves the camera far less than a jump.
+                        float glided = Mathf.SmoothDamp(_resolvedDistance, targetDistance, ref _pullInVel, .06f, Mathf.Infinity, Time.deltaTime);
+                        // Never trail more than a body-width into the wall, or the push could pop through it.
+                        if (CameraSphereBlocked(pivotPosition + desiredCameraDirection * glided))
+                            glided = Mathf.Min(glided, targetDistance + _collisionRadius * 2f);
+                        _resolvedDistance = glided;
+                    }
+                    else { _resolvedDistance = targetDistance; _pullInVel = 0f; }
+                }
+                else { _resolvedDistance = Mathf.Lerp(_resolvedDistance, targetDistance, Time.deltaTime * _zoomSpeed); _pullInVel = 0f; }
                 // A wall may squeeze the camera into the body even while zoomed out.
                 hideBody = _resolvedDistance < _firstPersonThreshold;
 
@@ -540,6 +576,14 @@ namespace CoopGame.Player
             UpdatePlayerBodyVisibility(hideBody);
             _playerCamera.transform.position = finalPosition;
             _playerCamera.transform.rotation = targetRotation;
+        }
+
+        private bool CameraSphereBlocked(Vector3 position)
+        {
+            int n = Physics.OverlapSphereNonAlloc(position, _collisionRadius, _blockHits, _obstacleLayers, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < n; i++)
+                if (!IsIgnoredObstacle(_blockHits[i])) return true;
+            return false;
         }
 
         private bool IsIgnoredObstacle(Collider collider)
@@ -557,6 +601,13 @@ namespace CoopGame.Player
             }
             if (_playerCarry != null && _playerCarry.CurrentCarryable != null &&
                 collider.transform.root == _playerCarry.CurrentCarryable.transform.root) return true;
+
+            // Anything moving under physics (team-mates' limbs, loose props) would pop the camera in and out as it
+            // passes; only static and kinematic geometry holds the camera back (as in PushOutOfWalls).
+            Rigidbody body = collider.attachedRigidbody;
+            if (body != null && !body.isKinematic) return true;
+            // Other players, whatever their bodies are doing.
+            if (collider.GetComponentInParent<RagdollCharacter>() != null) return true;
 
             // Crates never push the camera in: not while carried, and not while being set down or lying next to the
             // player (placing one used to snap the camera into the body).
