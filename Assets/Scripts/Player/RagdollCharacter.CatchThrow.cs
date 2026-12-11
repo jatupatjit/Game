@@ -365,6 +365,9 @@ namespace CoopGame.Player
         /// <summary>Every screen, LateUpdate: the catch glow follows the (owner-written) ready state.</summary>
         private void UpdateCatchGlow()
         {
+            // The crate left the hands mid-aim (dropped on a stumble, knocked out of the hands): the path and the
+            // crate ghost go at once. Checked before the glow early-out, which skipped it while no glow existed yet.
+            if (IsLocal && _aimingThrow && (_carry == null || IsKnockedDown)) CancelThrowAim();
             bool on = CatchReady && !IsKnockedDown;
             if (_catchGlow == null)
             {
@@ -372,7 +375,6 @@ namespace CoopGame.Player
                 _catchGlow = CatchGlow.Create(_rig.Visual, _catchGlowColor);
             }
             _catchGlow.SetOn(on);
-            if (IsLocal && _carry == null && _aimingThrow) CancelThrowAim(); // the crate left the hands mid-aim
         }
 
         private void DestroyCatchThrowVisuals()

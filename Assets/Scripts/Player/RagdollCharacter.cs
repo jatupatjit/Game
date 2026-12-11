@@ -1894,6 +1894,9 @@ namespace CoopGame.Player
 
         private void OnCarryEnded()
         {
+            // Any end of the carry (stumble drop, out of stamina, delivered) also ends an aim in progress: no path or
+            // crate ghost left over (George 2026-12-12).
+            CancelThrowAim();
             ReleaseCarryHands();
             _throwHandsReleasedAt = -10f;
             // Collisions come back once the body has stepped clear, so a set-down crate is not shoved.
@@ -2227,7 +2230,9 @@ namespace CoopGame.Player
             float maxTilt = cargo.InFlight ? 10f : 25f;
             if (body == null || Vector3.Angle(cargo.transform.up, Vector3.up) < maxTilt) return;
             Vector3 heading = Flat(cargo.transform.forward);
-            if (heading.sqrMagnitude < .01f) heading = Flat(cargo.transform.up); // lying on its front or back
+            // Lying on its front or back: the shortest turn upright faces along its up (front down) or against it
+            // (front up; the other way round would swing the crate half a turn through the ground).
+            if (heading.sqrMagnitude < .01f) heading = Flat(cargo.transform.up) * (cargo.transform.forward.y > 0f ? -1f : 1f);
             Quaternion upright = heading.sqrMagnitude > .01f ? Quaternion.LookRotation(heading.normalized) : Quaternion.identity;
             // George 2026-12-12 "ลังพลิก กดยกแล้ววาปเข้ามา": a crate lifted off the ground is no longer flipped upright
             // at once. The grip is worked out on the upright pose (stood up for this one check, then put back) and the
